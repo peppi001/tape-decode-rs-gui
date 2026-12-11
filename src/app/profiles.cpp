@@ -16,7 +16,7 @@
 #include <QSaveFile>
 #include <QSet>
 #include <QSettings>
-#include <QStandardPaths>
+#include "app/portable.h"
 #include <QUrl>
 
 #include <algorithm>
@@ -195,7 +195,7 @@ QString pickForSystem(const QString &system, const QString &currentId, const QSt
 
 QString presetDir()
 {
-    return QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + QStringLiteral("/presets");
+    return portable::presetDir();
 }
 
 QString presetPath(const QString &name)

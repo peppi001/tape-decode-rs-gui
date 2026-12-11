@@ -14,7 +14,7 @@
 #include <QPushButton>
 #include <QSettings>
 #include <QSpinBox>
-#include <QStandardPaths>
+#include "app/portable.h"
 #include <QTableWidget>
 #include <QUrl>
 #include <QVBoxLayout>
@@ -25,7 +25,7 @@ enum Col { ColName, ColState, ColProgress, ColFps, ColWorker, ColOutput, ColTime
 
 QString JobsWindow::defaultQueuePath()
 {
-    const QString dir = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
+    const QString dir = portable::dataDir();
     QDir().mkpath(dir);
     return dir + QStringLiteral("/queue.tdjobs");
 }

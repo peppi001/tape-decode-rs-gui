@@ -5,6 +5,8 @@
 #include <QWidget>
 
 #include "app/mainwindow.h"
+#include "app/portable.h"
+#include <QMessageBox>
 #include "app/script.h"
 #include "jobs/jobrunner.h"
 
@@ -61,6 +63,11 @@ int main(int argc, char *argv[])
             QCoreApplication core(argc, argv);
             QCoreApplication::setApplicationName(QStringLiteral("tape-decode-gui"));
             QCoreApplication::setApplicationVersion(QStringLiteral(TDGUI_VERSION));
+            QCoreApplication::setOrganizationName(QStringLiteral("tape-decode-gui"));
+            if (!portable::configure()) {
+                fprintf(stderr, "Portable mode requires a writable application folder.\n");
+                return 1;
+            }
             QCommandLineParser p;
             p.setApplicationDescription(QStringLiteral("Run the export jobs of a .tdjobs queue file."));
             p.addHelpOption();
@@ -94,6 +101,11 @@ int main(int argc, char *argv[])
     App app(argc, argv);
     QApplication::setApplicationName(QStringLiteral("tape-decode-gui"));
     QApplication::setOrganizationName(QStringLiteral("tape-decode-gui"));
+    if (!portable::configure()) {
+        QMessageBox::critical(nullptr, QStringLiteral("Portable mode"),
+                              QStringLiteral("Extract the portable package to a writable folder."));
+        return 1;
+    }
     // Short name for window titles and the macOS application menu (QSettings
     // use the organization and application names above, which stay as they are).
     QApplication::setApplicationDisplayName(QStringLiteral("Jonas's Tape Decode"));
@@ -140,6 +152,7 @@ int main(int argc, char *argv[])
         const QString file = parser.positionalArguments().first();
         QTimer::singleShot(0, &window, [&window, file] { window.openFile(file); });
     }
-    QTimer::singleShot(1500, &window, [&window] { window.checkForUpdatesAtStart(); });
+    if (!portable::enabled())
+        QTimer::singleShot(1500, &window, [&window] { window.checkForUpdatesAtStart(); });
     return app.exec();
 }

@@ -18,7 +18,7 @@ Everything below puts its output in `build/<os>-<arch>/` (`linux-x86_64`, `linux
 | Path | What |
 |---|---|
 | `build/<platform>/cmake/` | the CMake/Ninja build directory (the program is `src/tape-decode-gui[.exe]`) |
-| `build/<platform>/installer/` | the installer (one `.deb`, `.pkg` or `-setup.exe`) |
+| `build/<platform>/installer/` | packages (`.deb`, `.pkg`, Windows portable `.zip` and optional `-setup.exe`) |
 | `build/ffmpeg-<platform>/` | the static ffmpeg from `scripts/build-ffmpeg.sh` (`bin/ffmpeg[.exe]`) |
 | `build/ffmpeg-src/` | the downloaded ffmpeg source tarball |
 | `build/onnxruntime/` | the pinned ONNX Runtime release archive and its extracted files ([ONNX Runtime](#onnx-runtime)) |
@@ -91,8 +91,17 @@ PowerShell. Install MSYS2 (default `C:\msys64`), then in PowerShell:
 ```powershell
 scripts\install-deps.ps1 -Arch x64 -Msys2 C:\msys64      # pacman packages + rustup with the GNU-ABI toolchain
 scripts\build.ps1 -Arch x64                              # CMake + Ninja, Release, ctest
-scripts\package-windows.ps1 -Arch x64 -BuildFfmpeg       # windeployqt + DLL walk + ffmpeg.exe + NSIS
+scripts\package-windows.ps1 -Arch x64 -BuildFfmpeg -PortableOnly # portable ZIP without NSIS
 ```
+
+The Windows package script always creates `tape-decode-gui-<version>-windows-<arch>-portable.zip`.
+Extract the entire archive into a writable directory and run `tape-decode-gui.exe`. The
+`portable.mode` marker enables local INI settings and the default queue/project fallback in
+`config/`, saved presets in `profiles/`, and disables automatic upstream update checks.
+Temporary frame caches still default to the system temporary directory; project and export
+files use their normal user-selected locations. No MSYS2, Qt, or FFmpeg installation is
+required on the target machine. The package script smoke-tests the extracted ZIP with a
+restricted PATH. Omit `-PortableOnly` to additionally create the NSIS installer.
 
 `-Arch arm64` does the same with CLANGARM64 on Windows 11 on Arm. `-SkipTests`, `-SkipBuild`, `-Ffmpeg <path>`
 and `-Makensis <path>` are the counterparts of the options above. The installer

@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-  Builds the Windows installer:
+  Builds a portable ZIP and optionally the Windows installer:
   build\windows-<arch>\installer\tape-decode-gui-<version>-windows-<arch>-setup.exe
   (<arch> = x86_64 or arm64).
 
@@ -22,6 +22,7 @@
   install-deps.ps1, or the official installer).
 
 .PARAMETER Config       Release (default) or Debug; passed to build.ps1.
+.PARAMETER PortableOnly  Produce the portable ZIP without requiring NSIS.
 .PARAMETER SkipBuild    Don't run build.ps1; package the existing build.
 .PARAMETER SkipTests    Passed to build.ps1.
 .PARAMETER BuildFfmpeg  Build the static ffmpeg first and use only that one (CI).
@@ -34,6 +35,7 @@
 [CmdletBinding()]
 param(
     [ValidateSet('Release', 'Debug')] [string]$Config = 'Release',
+    [switch]$PortableOnly,
     [switch]$SkipBuild,
     [switch]$SkipTests,
     [switch]$BuildFfmpeg,
@@ -75,7 +77,8 @@ $versionNum = (@($version.Split('.')) + @('0', '0', '0'))[0..3] -join '.'
 $exeName = "tape-decode-gui-$version-$platform-setup.exe"
 Write-Host "Jonas's Tape-decode GUI $version ($platform)"
 
-# --- makensis --------------------------------------------------------------------
+# --- makensis (optional) ---------------------------------------------------------
+if (-not $PortableOnly) {
 $nsis = $null
 if ($Makensis) {
     $nsis = $Makensis
@@ -101,6 +104,7 @@ or pass -Makensis <path>.
 $nsisVer = (& $nsis /VERSION) -join ''
 Write-Host "makensis: $nsis ($nsisVer)"
 if ($nsisVer -match 'v(\d+)\.' -and [int]$Matches[1] -lt 3) { throw "NSIS 3.x is required (found $nsisVer)" }
+}
 
 # --- 1. application build ----------------------------------------------------------
 if (-not $SkipBuild) {
@@ -228,7 +232,63 @@ foreach ($need in 'platforms\qwindows.dll', 'sqldrivers\qsqlite.dll') {
     if (-not (Test-Path (Join-Path $stage $need))) { throw "$need missing from the stage (windeployqt did not deploy it)" }
 }
 
-# --- 4. installer -------------------------------------------------------------------------
+# --- 4. portable ZIP -----------------------------------------------------------------------
+Step 'Building the portable ZIP'
+New-Item -ItemType Directory -Force $outDir | Out-Null
+$zip = Join-Path $outDir "tape-decode-gui-$version-$platform-portable.zip"
+$marker = Join-Path $stage 'portable.mode'
+$portableLicense = Join-Path $stage 'LICENSE.txt'
+$portableReadme = Join-Path $stage 'README-portable.txt'
+$licSrc = Join-Path $root 'LICENSE'
+if (-not (Test-Path $licSrc)) { throw "Missing application license: $licSrc" }
+try {
+    Set-Content -LiteralPath $marker -Value 'Portable mode' -Encoding ascii
+    Copy-Item $licSrc $portableLicense
+    Set-Content -LiteralPath $portableReadme -Encoding utf8 -Value @'
+Extract the entire archive into a writable folder and run tape-decode-gui.exe.
+Keep all DLLs and plugin folders alongside the executable.
+Settings and the default job queue are stored in config; saved presets in profiles.
+Temporary frame caches still use the system temporary directory unless configured.
+Do not run the executable directly from the ZIP. Keep portable.mode next to it.
+Automatic upstream update checks are disabled in portable mode.
+'@
+    if (Test-Path $zip) { Remove-Item -LiteralPath $zip -Force }
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    [IO.Compression.ZipFile]::CreateFromDirectory($stage, $zip, [IO.Compression.CompressionLevel]::Optimal, $false)
+} finally {
+    Remove-Item -LiteralPath $marker, $portableLicense, $portableReadme -Force -ErrorAction SilentlyContinue
+}
+Write-Host "Portable ZIP: $zip"
+Write-Host "sha256: $(Get-Sha256Lower $zip)"
+
+# Smoke test the actual archive, with no build-tool directories on PATH.
+$smoke = Join-Path ([IO.Path]::GetTempPath()) ("tdgui-portable-" + [guid]::NewGuid().ToString('N'))
+$oldPath = $env:PATH
+$oldQtPlatform = $env:QT_QPA_PLATFORM
+$proc = $null
+try {
+    [IO.Compression.ZipFile]::ExtractToDirectory($zip, $smoke)
+    $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
+    Run (Join-Path $smoke 'ffmpeg.exe') @('-version')
+    $env:QT_QPA_PLATFORM = 'offscreen'
+    $proc = Start-Process -FilePath (Join-Path $smoke 'tape-decode-gui.exe') -WorkingDirectory $smoke -PassThru
+    if ($proc.WaitForExit(5000)) { throw "Portable GUI exited during startup (exit code $($proc.ExitCode))" }
+    foreach ($folder in 'config', 'profiles') {
+        if (-not (Test-Path (Join-Path $smoke $folder) -PathType Container)) { throw "Portable GUI did not create $folder" }
+    }
+    Write-Host 'Portable startup smoke test passed'
+} finally {
+    if ($proc) {
+        if (-not $proc.HasExited) { $proc.Kill(); $proc.WaitForExit() }
+        $proc.Dispose()
+    }
+    $env:PATH = $oldPath
+    $env:QT_QPA_PLATFORM = $oldQtPlatform
+    if (Test-Path $smoke) { Remove-Item -LiteralPath $smoke -Recurse -Force }
+}
+if ($PortableOnly) { return }
+
+# --- 5. installer -------------------------------------------------------------------------
 Step 'Building the installer'
 New-Item -ItemType Directory -Force $outDir | Out-Null
 $out = Join-Path $outDir $exeName

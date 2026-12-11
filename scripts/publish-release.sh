@@ -14,7 +14,7 @@
 #   scripts/publish-release.sh [--draft] [--title TITLE] [--notes NOTES] DIR
 #   scripts/publish-release.sh --check
 #
-#   DIR             folder with the installers (*.exe, *.pkg, *.deb), all uploaded
+#   DIR             folder with the installers (*.exe, *.pkg, *.deb, *-portable.zip), all uploaded
 #   --draft         create a draft (published later on the Releases page)
 #   --title TITLE   default "Jonas's Tape-decode GUI <version>"
 #   --notes NOTES   Markdown; default "notes" from VERSION
@@ -74,8 +74,8 @@ fi
 # --- release ---------------------------------------------------------------------------
 [[ -d "${DIR}" ]] || die "${DIR} is not a folder"
 shopt -s nullglob
-FILES=("${DIR}"/*.exe "${DIR}"/*.pkg "${DIR}"/*.deb)
-[[ ${#FILES[@]} -gt 0 ]] || die "no installers (*.exe, *.pkg, *.deb) in ${DIR}"
+FILES=("${DIR}"/*.exe "${DIR}"/*.pkg "${DIR}"/*.deb "${DIR}"/*-portable.zip)
+[[ ${#FILES[@]} -gt 0 ]] || die "no packages (*.exe, *.pkg, *.deb, *-portable.zip) in ${DIR}"
 
 # Every installer must be of this version (a leftover from an older build in DIR would be
 # published under the new tag), and a platform without one is only a warning: the Build
@@ -87,7 +87,7 @@ for f in "${FILES[@]}"; do
         *) die "${b} does not carry version ${VERSION} in its name: remove it from ${DIR}, or bump VERSION" ;;
     esac
 done
-for want in "windows-x86_64-setup.exe" "windows-arm64-setup.exe" "macos-arm64.pkg" \
+for want in "windows-x86_64-portable.zip" "windows-arm64-portable.zip" "macos-arm64.pkg" \
             "_amd64.deb" "_arm64.deb"; do
     found=0
     for f in "${FILES[@]}"; do

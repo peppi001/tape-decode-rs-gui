@@ -6,7 +6,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QSaveFile>
-#include <QStandardPaths>
+#include "app/portable.h"
 
 #include "audio/audioengine.h"
 
@@ -183,7 +183,7 @@ QString Project::autoSavePath(const QString &rfPath)
     const QString beside = fi.absolutePath() + QLatin1Char('/') + fi.completeBaseName() + QStringLiteral(".tdproj");
     if (QFileInfo(fi.absolutePath()).isWritable())
         return beside;
-    const QString dir = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + QStringLiteral("/projects");
+    const QString dir = portable::dataDir() + QStringLiteral("/projects");
     QDir().mkpath(dir);
     const QByteArray h = QCryptographicHash::hash(fi.absoluteFilePath().toUtf8(), QCryptographicHash::Sha1).toHex().left(12);
     return dir + QLatin1Char('/') + fi.completeBaseName() + QLatin1Char('-') + QString::fromLatin1(h) + QStringLiteral(".tdproj");

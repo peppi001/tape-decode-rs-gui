@@ -1,4 +1,4 @@
-# Builds the installers for the selected platforms, on demand only (Actions tab >
+# Builds the portable Windows ZIPs and optional installers for the selected platforms, on demand only (Actions tab >
 # "Build" > "Run workflow"). Each platform is built natively on its own GitHub-hosted
 # runner, all in parallel; see docs/ci.md for the caches and the release options.
 #
@@ -18,25 +18,29 @@ on:
       windows_arm64:
         description: Windows arm64
         type: boolean
-        default: true
+        default: false
+      windows_installer:
+        description: Also build Windows NSIS installers
+        type: boolean
+        default: false
       macos_arm64:
         description: macOS arm64 (Apple Silicon)
         type: boolean
-        default: true
+        default: false
       linux_x64:
         description: Linux x86_64 (.deb)
         type: boolean
-        default: true
+        default: false
       linux_arm64:
         description: Linux arm64 (.deb)
         type: boolean
-        default: true
+        default: false
       run_tests:
         description: Run the ctest suite
         type: boolean
-        default: false
+        default: true
       publish:
-        description: What to do with the installers
+        description: What to do with the packages
         type: choice
         options:
           - artifacts only
@@ -275,7 +279,7 @@ jobs:
       - name: Build and package
         if: matrix.os == 'windows'
         shell: pwsh
-        run: scripts/package-windows.ps1 -Arch ${{ matrix.arch }} -Msys2 '${{ steps.msys2.outputs.msys2-location }}' -BuildFfmpeg -SkipTests:$($env:SKIP_TESTS -eq 'true')
+        run: scripts/package-windows.ps1 -Arch ${{ matrix.arch }} -Msys2 '${{ steps.msys2.outputs.msys2-location }}' -BuildFfmpeg -SkipTests:$($env:SKIP_TESTS -eq 'true') -PortableOnly:$('${{ inputs.windows_installer }}' -ne 'true')
 
       - name: ccache statistics
         if: always()
@@ -286,20 +290,36 @@ jobs:
           ccache -s || true
 
       # --- Result -----------------------------------------------------------------------
-      # The installer itself is the artifact, not a zip of it (upload-artifact with
-      # archive: false: one file; the artifact is named after the file). Every platform makes
-      # exactly one.
-      - name: Pick the installer
+      - name: Pick the primary package
+        id: package
+        shell: bash
+        run: |
+          shopt -s nullglob
+          files=(build/${{ matrix.platform }}/installer/*-portable.zip build/${{ matrix.platform }}/installer/*.pkg \
+                 build/${{ matrix.platform }}/installer/*.deb)
+          [[ ${#files[@]} -eq 1 ]] || { echo "expected exactly one primary package, found ${#files[@]}: ${files[*]}" >&2; exit 1; }
+          echo "file=${files[0]}" >> "$GITHUB_OUTPUT"
+
+      - name: Upload primary package
+        uses: actions/upload-artifact@v7
+        with:
+          path: ${{ steps.package.outputs.file }}
+          archive: false
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Pick optional Windows installer
+        if: matrix.os == 'windows' && inputs.windows_installer
         id: installer
         shell: bash
         run: |
           shopt -s nullglob
-          files=(build/${{ matrix.platform }}/installer/*.exe build/${{ matrix.platform }}/installer/*.pkg \
-                 build/${{ matrix.platform }}/installer/*.deb)
-          [[ ${#files[@]} -eq 1 ]] || { echo "expected exactly one installer, found ${#files[@]}: ${files[*]}" >&2; exit 1; }
+          files=(build/${{ matrix.platform }}/installer/*-setup.exe)
+          [[ ${#files[@]} -eq 1 ]] || { echo "expected exactly one Windows installer" >&2; exit 1; }
           echo "file=${files[0]}" >> "$GITHUB_OUTPUT"
 
-      - name: Upload installer
+      - name: Upload optional Windows installer
+        if: matrix.os == 'windows' && inputs.windows_installer
         uses: actions/upload-artifact@v7
         with:
           path: ${{ steps.installer.outputs.file }}
@@ -333,7 +353,7 @@ jobs:
       # up in a sub-folder named after its artifact
       - name: Flatten the downloads
         run: |
-          find "$RUNNER_TEMP/installers" -mindepth 2 -type f \( -name '*.exe' -o -name '*.pkg' -o -name '*.deb' \) \
+          find "$RUNNER_TEMP/installers" -mindepth 2 -type f \( -name '*.exe' -o -name '*.pkg' -o -name '*.deb' -o -name '*-portable.zip' \) \
             -exec mv -t "$RUNNER_TEMP/installers" {} +
           ls -l "$RUNNER_TEMP/installers"
 

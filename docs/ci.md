@@ -1,6 +1,6 @@
 # CI builds (GitHub Actions)
 
-One workflow: `.github/workflows/build.yml` builds the installers. It only runs when started by hand:
+One workflow: `.github/workflows/build.yml` builds Windows portable ZIPs and optional installers, plus the other platform packages. It only runs when started by hand:
 **Actions > Build > Run workflow** (on `main` or any branch). Nothing runs on push or pull request; tick
 **Run the ctest suite** to run the tests in CI.
 
@@ -17,16 +17,15 @@ the YAML only picks the runners, restores and saves the caches, and passes the i
 
 | Input | Default | |
 |---|---|---|
-| Windows x86_64 / arm64, macOS arm64 / x86_64, Linux x86_64 / arm64 | all on | one checkbox per platform; unticked ones don't start a runner |
-| Run the ctest suite | off | on: `--tests` for the dependencies (xvfb on Linux) and the tests run before packaging (a failure stops the job); off: `--skip-tests` / `-SkipTests` |
+| Windows x86_64 / arm64, macOS arm64, Linux x86_64 / arm64 | only Windows x86_64 on | one checkbox per platform; unticked ones don't start a runner |
+| Also build Windows NSIS installers | off | Windows portable ZIPs are always produced; optionally also build setup.exe |
+| Run the ctest suite | on | on: `--tests` for the dependencies (xvfb on Linux) and the tests run before packaging (a failure stops the job); off: `--skip-tests` / `-SkipTests` |
 | What to do with the installers | artifacts only | `artifacts only` or `draft release` |
 | Version | empty | the version of this build, like `1.1`; empty: `"version"` from `VERSION` (which stays untouched: bump it after the release is out) |
 
 A release is titled `Jonas's Tape-decode GUI <version>` and carries `"notes"` from `VERSION`.
 
-**Artifacts only**: each platform's installer is an artifact of the run (run page, bottom; kept 30 days), one per
-platform: the installer file itself, not a zip of it (`actions/upload-artifact` with `archive: false`, so the
-download is the `.exe`, `.pkg` or `.deb`).
+**Artifacts only**: each selected platform's primary package is uploaded directly (run page, bottom; kept 30 days). Windows produces a ready-to-extract portable ZIP; the optional NSIS installer is uploaded separately. Other platforms produce `.pkg` or `.deb`.
 
 **Draft release**: after all selected platforms built, `scripts/publish-release.sh` creates the release `v<version>`
 (the Version input, else `"version"` from `VERSION`) on the run's commit with the installers and a
@@ -41,8 +40,8 @@ Every platform is built natively on its own GitHub-hosted runner, all in paralle
 
 | Platform | Runner | Output |
 |---|---|---|
-| windows-x86_64 | `windows-2025` | `tape-decode-gui-<v>-windows-x86_64-setup.exe` |
-| windows-arm64 | `windows-11-arm` | `tape-decode-gui-<v>-windows-arm64-setup.exe` |
+| windows-x86_64 | `windows-2025` | `tape-decode-gui-<v>-windows-x86_64-portable.zip` (optional setup.exe) |
+| windows-arm64 | `windows-11-arm` | `tape-decode-gui-<v>-windows-arm64-portable.zip` (optional setup.exe) |
 | macos-arm64 | `macos-15` | `tape-decode-gui-<v>-macos-arm64.pkg` |
 | linux-x86_64 | `ubuntu-22.04` | `tape-decode-gui_<v>_amd64.deb` |
 | linux-arm64 | `ubuntu-22.04-arm` | `tape-decode-gui_<v>_arm64.deb` |
