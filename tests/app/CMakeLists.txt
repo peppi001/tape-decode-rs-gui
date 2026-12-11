@@ -9,7 +9,7 @@ endfunction()
 
 tdgui_add_test(test_alignmap)
 tdgui_add_test(test_fieldindex)
-tdgui_add_test(test_jobqueue -o -,txt -o "${CMAKE_BINARY_DIR}/test_jobqueue-results.txt",txt)
+tdgui_add_test(test_jobqueue -o "-,txt" -o "${CMAKE_BINARY_DIR}/test_jobqueue-results.txt,txt")
 tdgui_add_test(test_chromarenderer)
 tdgui_add_test(test_settingspanel)
 tdgui_add_test(test_captureguess)
