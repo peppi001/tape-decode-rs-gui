@@ -82,7 +82,16 @@ if (-not $SkipTests) {
     Step 'Running tests'
     # no desktop session is guaranteed (CI service accounts): the offscreen platform plugin needs none
     if (-not $env:QT_QPA_PLATFORM) { $env:QT_QPA_PLATFORM = 'offscreen' }
-    Run ctest @('--test-dir', $BuildDir, '--output-on-failure')
+    $queueTestLog = Join-Path $BuildDir 'test_jobqueue-results.txt'
+    if (Test-Path $queueTestLog) { Remove-Item -LiteralPath $queueTestLog -Force }
+    try {
+        Run ctest @('--test-dir', $BuildDir, '--output-on-failure')
+    } finally {
+        if (Test-Path $queueTestLog) {
+            Write-Host "`n== Job queue test details"
+            Get-Content -LiteralPath $queueTestLog
+        }
+    }
 }
 
 Write-Host "`nDone: $BuildDir" -ForegroundColor Green

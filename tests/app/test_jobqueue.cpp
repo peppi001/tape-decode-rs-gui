@@ -17,6 +17,7 @@ private slots:
     void concurrentAddAndClaimIsExclusive()
     {
         QTemporaryDir dir;
+        QVERIFY(dir.isValid());
         const QString path = dir.filePath("q.tdjobs");
         // Four threads add 25 jobs each, concurrently.
         QList<QThread *> adders;
@@ -26,7 +27,9 @@ private slots:
                 for (int i = 0; i < 25; ++i) {
                     QueueJob j;
                     j.name = QStringLiteral("t%1-%2").arg(t).arg(i);
-                    QVERIFY(!q.add(j).isEmpty());
+                    QString error;
+                    const QString id = q.add(j, &error);
+                    QVERIFY2(!id.isEmpty(), qPrintable(error));
                 }
             });
         for (QThread *t : adders)
@@ -36,7 +39,8 @@ private slots:
             delete t;
         }
         QVector<QueueJob> jobs;
-        QVERIFY(JobQueue(path).read(&jobs));
+        QString readError;
+        QVERIFY2(JobQueue(path).read(&jobs, &readError), qPrintable(readError));
         QCOMPARE(jobs.size(), 100);
         // Four "workers" claim until empty: every job exactly once.
         std::atomic<int> claimed{0};
@@ -47,12 +51,14 @@ private slots:
             workers << QThread::create([&, w] {
                 JobQueue q(path);
                 QueueJob j;
-                while (q.claim(w, &j)) {
+                QString error;
+                while (q.claim(w, &j, &error)) {
                     QMutexLocker l(&m);
                     QVERIFY(!ids.contains(j.id));
                     ids.insert(j.id);
                     ++claimed;
                 }
+                QVERIFY2(error.isEmpty(), qPrintable(error));
             });
         for (QThread *t : workers)
             t->start();
@@ -157,5 +163,5 @@ private slots:
     }
 };
 
-QTEST_MAIN(TestJobQueue)
+QTEST_GUILESS_MAIN(TestJobQueue)
 #include "test_jobqueue.moc"

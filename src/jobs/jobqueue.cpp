@@ -2,6 +2,9 @@
 
 #include <QCoreApplication>
 #include <QDateTime>
+#include <QElapsedTimer>
+#include <QRandomGenerator>
+#include <QThread>
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonArray>
@@ -165,10 +168,21 @@ bool JobQueue::modify(const std::function<bool(QVector<QueueJob> &)> &fn, QStrin
 {
     QLockFile lock(m_path + QStringLiteral(".lock"));
     lock.setStaleLockTime(30000);
-    if (!lock.tryLock(15000)) {
-        if (error)
-            *error = QStringLiteral("cannot lock %1.lock").arg(m_path);
-        return false;
+    // QLockFile's blocking retry uses exponential backoff. Under sustained
+    // contention a worker can repeatedly miss short unlock windows and time out
+    // even while the queue is making progress. Poll with bounded, jittered
+    // delays instead, retaining QLockFile's cross-process stale-lock handling.
+    QElapsedTimer timer;
+    timer.start();
+    while (!lock.tryLock(0)) {
+        const auto lockError = lock.error();
+        if (lockError != QLockFile::LockFailedError || timer.elapsed() >= 15000) {
+            if (error)
+                *error = QStringLiteral("cannot lock %1.lock (error %2 after %3 ms)")
+                             .arg(m_path).arg(int(lockError)).arg(timer.elapsed());
+            return false;
+        }
+        QThread::msleep(10 + QRandomGenerator::global()->bounded(21u));
     }
     QVector<QueueJob> jobs;
     if (!read(&jobs, error))
