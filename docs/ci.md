@@ -1,6 +1,10 @@
 # CI builds (GitHub Actions)
 
 One workflow: `.github/workflows/build.yml` builds Windows portable ZIPs and optional installers, plus the other platform packages. Pushes to `feature/profile-maker` automatically build the Windows x64 portable ZIP, run ctest and the portable startup smoke test, and upload artifacts only. No push build runs on `main` or other branches. Manual builds remain available through **Actions > Build > Run workflow** (on any branch with the workflow).
+New automatic pushes supersede previous automatic builds in the same branch; manual runs are independent.
+Windows CTest uses verbose live output and a default 180-second timeout per test. Existing explicit
+300-second timeouts for longer tests remain unchanged; `test_chromarenderer` has an explicit 180-second
+limit and prints serial/configuration, worker-round and comparison progress. A timeout fails CI normally.
 
 `build.yml` runs the same scripts as a local build ([building.md](building.md)), so a local run does the same thing;
 the YAML only picks the runners, restores and saves the caches, and passes the installers on:

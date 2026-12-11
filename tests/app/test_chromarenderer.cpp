@@ -5,12 +5,21 @@
 #include <QElapsedTimer>
 #include <QRandomGenerator>
 
+#include <cstdio>
 #include <thread>
 #include <vector>
 
 #include "engine/chromarenderer.h"
 
 namespace {
+
+// CTest verbose mode relays flushed lines, including when a worker hangs.
+void trace(const QString &message)
+{
+    const QByteArray line = message.toUtf8();
+    std::fprintf(stderr, "[chroma-test] %s\n", line.constData());
+    std::fflush(stderr);
+}
 
 VideoParams palParams()
 {
@@ -89,6 +98,7 @@ private slots:
         QFETCH(QString, decoder);
         QFETCH(QString, corrector);
         const VideoParams vp = palParams();
+        trace(decoder + QStringLiteral(": preparing 12 frames"));
         const QVector<FramePtr> frames = makeFrames(vp, 12);
         ChromaOptions opts;
         opts.decoder = decoder;
@@ -96,35 +106,46 @@ private slots:
 
         ChromaRenderer serial(opts, corrector, DropoutCorrectorOptions {});
         // First render configures; look-behind/ahead are known afterwards.
+        trace(decoder + QStringLiteral(": initial serial render / configure"));
         serial.render(windowFor(frames, 0, 1, 1), 1, vp, rs);
+        trace(decoder + QStringLiteral(": initial render completed"));
         QVERIFY2(serial.lastError().isEmpty(), qPrintable(serial.lastError()));
         const int behind = serial.lookBehindFrames(), ahead = serial.lookAheadFrames();
         QVector<QImage> expected;
-        for (int i = 0; i < frames.size(); ++i)
+        for (int i = 0; i < frames.size(); ++i) {
+            trace(QStringLiteral("%1: serial frame %2 started").arg(decoder).arg(i));
             expected << serial.render(windowFor(frames, i, behind, ahead), behind, vp, rs);
+        }
+        trace(decoder + QStringLiteral(": serial reference completed"));
         QVERIFY(!expected[0].isNull());
 
         ChromaRenderer shared(opts, corrector, DropoutCorrectorOptions {});
         constexpr int kThreads = 4, kRounds = 3;
         std::vector<QVector<QImage>> got(kThreads, QVector<QImage>(frames.size() * kRounds));
         std::vector<std::thread> threads;
+        trace(decoder + QStringLiteral(": starting concurrent renders"));
         for (int t = 0; t < kThreads; ++t)
             threads.emplace_back([&, t] {
-                for (int r = 0; r < kRounds; ++r)
+                for (int r = 0; r < kRounds; ++r) {
+                    trace(QStringLiteral("%1: worker %2 round %3 started").arg(decoder).arg(t).arg(r));
                     for (int j = 0; j < frames.size(); ++j) {
                         const int i = (j * 5 + t * 3 + r) % frames.size(); // different orders
                         got[t][r * frames.size() + i] =
                             shared.render(windowFor(frames, i, behind, ahead), behind, vp, rs);
                     }
+                    trace(QStringLiteral("%1: worker %2 round %3 completed").arg(decoder).arg(t).arg(r));
+                }
             });
         for (auto &th : threads)
             th.join();
+        trace(decoder + QStringLiteral(": all workers joined; comparing images"));
         QVERIFY2(shared.lastError().isEmpty(), qPrintable(shared.lastError()));
         for (int t = 0; t < kThreads; ++t)
             for (int r = 0; r < kRounds; ++r)
                 for (int i = 0; i < frames.size(); ++i)
                     QVERIFY2(got[t][r * frames.size() + i] == expected[i],
                              qPrintable(QStringLiteral("thread %1 round %2 frame %3").arg(t).arg(r).arg(i)));
+        trace(decoder + QStringLiteral(": comparison completed; destroying renderers"));
     }
 
     // A render whose settings version is no longer the live one stops early
@@ -141,7 +162,9 @@ private slots:
         rs.version = 1;
         rs.liveVersion = live;
         QVERIFY(!rs.superseded());
+        trace(QStringLiteral("superseded render: initial transform3d render"));
         QVERIFY(!r.render(frames, 2, vp, rs).isNull());
+        trace(QStringLiteral("superseded render: initial render completed"));
         live->store(2);
         QVERIFY(rs.superseded());
         QElapsedTimer t;
@@ -158,6 +181,7 @@ private slots:
         bw.blackAndWhite = true;
         rs.source = RenderSettings::Source::Decoded;
         QVERIFY(!ChromaRenderer(bw, QStringLiteral("none"), DropoutCorrectorOptions {}).needsChroma(rs));
+        trace(QStringLiteral("superseded render: checks completed"));
     }
 };
 

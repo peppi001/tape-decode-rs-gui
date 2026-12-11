@@ -85,7 +85,7 @@ if (-not $SkipTests) {
     $queueTestLog = Join-Path $BuildDir 'test_jobqueue-results.txt'
     if (Test-Path $queueTestLog) { Remove-Item -LiteralPath $queueTestLog -Force }
     try {
-        Run ctest @('--test-dir', $BuildDir, '--output-on-failure')
+        Run ctest @('--test-dir', $BuildDir, '--verbose', '--output-on-failure', '--timeout', '180')
     } finally {
         if (Test-Path $queueTestLog) {
             Write-Host "`n== Job queue test details"

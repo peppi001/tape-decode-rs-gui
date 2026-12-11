@@ -57,6 +57,12 @@ on:
 permissions:
   contents: read
 
+# A newer development push supersedes older automatic builds. Manual runs
+# have independent groups and are never cancelled by a development push.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name == 'push' && 'push' || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'push' }}
+
 jobs:
   setup:
     name: Plan
