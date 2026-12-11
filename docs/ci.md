@@ -1,8 +1,6 @@
 # CI builds (GitHub Actions)
 
-One workflow: `.github/workflows/build.yml` builds Windows portable ZIPs and optional installers, plus the other platform packages. It only runs when started by hand:
-**Actions > Build > Run workflow** (on `main` or any branch). Nothing runs on push or pull request; tick
-**Run the ctest suite** to run the tests in CI.
+One workflow: `.github/workflows/build.yml` builds Windows portable ZIPs and optional installers, plus the other platform packages. Pushes to `feature/profile-maker` automatically build the Windows x64 portable ZIP, run ctest and the portable startup smoke test, and upload artifacts only. No push build runs on `main` or other branches. Manual builds remain available through **Actions > Build > Run workflow** (on any branch with the workflow).
 
 `build.yml` runs the same scripts as a local build ([building.md](building.md)), so a local run does the same thing;
 the YAML only picks the runners, restores and saves the caches, and passes the installers on:
