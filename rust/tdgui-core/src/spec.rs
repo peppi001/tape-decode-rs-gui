@@ -44,9 +44,24 @@ pub struct Spec {
     preview_calibrated: Mutex<Option<Arc<DecoderSpec>>>,
 }
 
+const PHASE_QUIET_NAME: &str = "PAL_VHS_LP_phase_quiet_fir";
+const PHASE_QUIET_JSON: &str = include_str!("PAL_VHS_LP_phase_quiet_fir.json");
+
+/// Resolve the optional built-in LP base, then apply explicit GUI overrides
+/// in the usual tuning path. The source tape format itself is unchanged.
+pub(crate) fn profile_json_for_options(profile: &str, args: &DecodeArgs) -> Result<serde_json::Value> {
+    if profile == "PAL_VHS_LP" && args.phase_quiet_profile {
+        return load_profile_json(PHASE_QUIET_NAME);
+    }
+    load_profile_json(profile)
+}
+
 /// Resolve a profile name, or a path to a profile JSON file when the argument
 /// is not an embedded profile name and names an existing file / ends in .json.
 pub fn load_profile_arg(profile: &str) -> Result<tape_decode::DecodeProfile> {
+    if profile == PHASE_QUIET_NAME {
+        return Ok(serde_json::from_str(PHASE_QUIET_JSON)?);
+    }
     let names = profile_names()?;
     if names.iter().any(|name| name == profile) {
         return resolve_profile(Some(profile), None);
@@ -61,6 +76,9 @@ pub fn load_profile_arg(profile: &str) -> Result<tape_decode::DecodeProfile> {
 /// Like [`load_profile_arg`], the flattened profile JSON (before it is
 /// deserialized; the profile tuning options apply to it).
 pub fn load_profile_json(profile: &str) -> Result<serde_json::Value> {
+    if profile == PHASE_QUIET_NAME {
+        return Ok(serde_json::from_str(PHASE_QUIET_JSON)?);
+    }
     let names = profile_names()?;
     if names.iter().any(|name| name == profile) {
         return flatten_profile(Some(profile), None);
@@ -75,7 +93,7 @@ pub fn load_profile_json(profile: &str) -> Result<serde_json::Value> {
 impl Spec {
     pub fn new(source: &SourceDesc, profile: &str, options_json: Option<&str>) -> Result<Self> {
         let args = DecodeArgs::from_json(options_json)?;
-        let mut profile_json = load_profile_json(profile)?;
+        let mut profile_json = profile_json_for_options(profile, &args)?;
         let profile = crate::tuning::apply(&args.tuning, &mut profile_json)
             .with_context(|| format!("failed to load profile {profile}"))?;
         let request = build_request(&args, profile, source.rf_mhz());
@@ -217,6 +235,28 @@ mod tests {
         let enabled = serde_json::json!({"video_custom_luma_filters": bad_filter, "luma_fir_eq": true}).to_string();
         assert!(Spec::new(&source, "PAL_VHS", Some(&disabled)).is_ok());
         assert!(Spec::new(&source, "PAL_VHS", Some(&enabled)).is_err());
+    }
+
+    #[test]
+    fn custom_motor_phase_quiet_profile_preserves_original() {
+        let options = r#"{"phase_quiet_profile":true,"luma_fir_eq":true}"#;
+        let expected: serde_json::Value = serde_json::from_str(PHASE_QUIET_JSON).unwrap();
+        let args = DecodeArgs::from_json(Some(options)).unwrap();
+        assert_eq!(profile_json_for_options("PAL_VHS_LP", &args).unwrap(), expected);
+        let filters = expected["decoder_params"]["video_custom_luma_filters"].as_array().unwrap();
+        assert_eq!(filters[0]["kind"], "Analog");
+        assert_eq!(filters[1]["kind"], "Fir");
+        assert_eq!(filters[1]["sample_rate_hz"], 17897727.3);
+        assert_eq!(filters[1]["anchor"], 24);
+        assert_eq!(filters[1]["taps"].as_array().unwrap().len(), 49);
+        for rate in [17897727.3, 40e6] {
+            let spec=Spec::new(&dummy_source(rate), "PAL_VHS_LP", Some(options)).unwrap();
+            assert!(spec.args.luma_fir_eq);
+        }
+        let exported=crate::fir_optimizer::resolved_profile("PAL_VHS_LP", options).unwrap();
+        assert_eq!(exported, expected);
+        assert_eq!(profile_json_for_options("PAL_VHS", &args).unwrap(),load_profile_json("PAL_VHS").unwrap());
+        assert_eq!(profile_json_for_options("PAL_VHS_LP", &DecodeArgs::default()).unwrap(),load_profile_json("PAL_VHS_LP").unwrap());
     }
 
     #[test]

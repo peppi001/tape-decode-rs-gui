@@ -902,3 +902,17 @@ switches are editable. Reset parameters preserves each stage's enable state.
 Crosshatch runs on unshifted chroma, deringing follows its luma output, and
 chroma alignment modifies only C. Both preview and export use the same path.
 Save Preset As stores the settings; tape-decode profile JSON does not.
+
+### Phase Quiet (PAL VHS LP)
+
+Select **Phase Quiet (PAL VHS LP)** in the FIR and chroma group while the
+PAL VHS LP source profile is selected. This loads the original archived full
+profile (2026-12-11), including its analog correction, nonlinear/RF parameters
+and 49-tap FIR at 17.8977273 MHz with anchor 24. It does not include adaptive
+sub-deemphasis. The explicit selection resets B's profile-level tuning overrides
+and enables FIR; post-TBC filters, Legacy AGC, audio and export settings are
+preserved. Unchecking restores the standard LP profile and disables FIR. A is
+unchanged until the normal source/project boundary. Manual FIR adjustments are
+incremental on the selected base and remain subject to the existing energy and
+tap limits. Export Profile JSON writes the resolved profile; save a GUI preset
+for the additional options. Phase Quiet is ignored for non-LP formats.

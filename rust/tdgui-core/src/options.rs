@@ -32,6 +32,7 @@ pub struct DecodeArgs {
 
     /// Explicit opt-in to the fork's profile FIR equalizer.
     pub luma_fir_eq: bool,
+    pub phase_quiet_profile: bool,
     pub legacy_chroma_agc: bool,
     pub crosshatch_settings: String,
     pub chroma_alignment_settings: String,
@@ -91,6 +92,7 @@ impl Default for DecodeArgs {
             frequency: None,
             skip_chroma: false,
             luma_fir_eq: false,
+            phase_quiet_profile: false,
             legacy_chroma_agc: false,
             crosshatch_settings: String::new(),
             chroma_alignment_settings: String::new(),

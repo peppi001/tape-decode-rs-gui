@@ -64,7 +64,7 @@ bool shownInPanel(const SettingDef &d)
 QStringList SettingsPanel::profileMakerKeys()
 {
     return {QStringLiteral("luma_fir_eq"), QStringLiteral("legacy_chroma_agc"),
-            QStringLiteral("video_custom_luma_filters")};
+            QStringLiteral("video_custom_luma_filters"), QStringLiteral("phase_quiet_profile")};
 }
 
 bool SettingsPanel::isProfileMakerKey(const QString &key)
@@ -744,6 +744,10 @@ QString SettingsPanel::commandLineText() const
         }
         if (d.key == QLatin1String("skip_chroma")) {
             comments << tr("%1: tape-decode skips chroma when --chroma-out is left out").arg(d.label);
+            continue;
+        }
+        if (d.key==QLatin1String("phase_quiet_profile")) {
+            comments << tr("Phase Quiet: export the resolved tape profile JSON and use --profile-file");
             continue;
         }
         if (d.key==QLatin1String("crosshatch_settings") || d.key==QLatin1String("chroma_alignment_settings") || d.key==QLatin1String("luma_deringing_settings")) {

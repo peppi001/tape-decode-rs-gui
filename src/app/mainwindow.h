@@ -151,6 +151,7 @@ private:
     void applyCrosshatchControls();
     void selectCrosshatchPreset(const QString &preset);
     void setFirEnabled(bool enabled);
+    void selectPhaseQuiet(bool enabled);
     void exportFirProfile();
     void updateComparison();
     void revertComparison();
@@ -236,6 +237,7 @@ private:
     QPlainTextEdit *m_firQuality = nullptr;
     QLabel *m_firState = nullptr;
     QCheckBox *m_firEnabled = nullptr;
+    QCheckBox *m_phaseQuiet = nullptr;
     QCheckBox *m_legacyAgc = nullptr;
     QWidget *m_manualBox = nullptr;
     QDoubleSpinBox *m_manualDelay = nullptr;

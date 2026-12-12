@@ -362,7 +362,11 @@ void MainWindow::buildUi()
     auto *filtersLayout = new QVBoxLayout(filters);
     m_firEnabled = new QCheckBox(tr("Enable FIR"));
     m_legacyAgc = new QCheckBox(tr("Legacy Chroma AGC"));
+    m_phaseQuiet = new QCheckBox(tr("Phase Quiet (PAL VHS LP)"));
+    m_phaseQuiet->setObjectName(QStringLiteral("phaseQuietProfile"));
+    filtersLayout->addWidget(m_phaseQuiet);
     filtersLayout->addWidget(m_firEnabled);
+    connect(m_phaseQuiet,&QCheckBox::toggled,this,&MainWindow::selectPhaseQuiet);
     filtersLayout->addWidget(m_legacyAgc);
     m_firState = new QLabel(tr("FIR: no coefficients"));
     m_firState->setWordWrap(true);
@@ -1399,7 +1403,10 @@ void MainWindow::showPreferences()
 
 void MainWindow::updateProfileDefaults()
 {
-    m_settings->setProfileDefaults(QJsonDocument::fromJson(td::profileDefaultsJson(m_open.profile)).object());
+    const QString profile = m_open.profile==QLatin1String("PAL_VHS_LP")
+        && m_settings->flag(QStringLiteral("phase_quiet_profile"))
+        ? QStringLiteral("PAL_VHS_LP_phase_quiet_fir") : m_open.profile;
+    m_settings->setProfileDefaults(QJsonDocument::fromJson(td::profileDefaultsJson(profile)).object());
 }
 
 void MainWindow::updateExportChoices()
@@ -2799,7 +2806,10 @@ void MainWindow::refreshFirControls()
     if (!m_firEnabled) return;
     refreshCrosshatchControls();
     refreshEdgeCorrections();
-    const QSignalBlocker a(m_firEnabled), b(m_legacyAgc);
+    const QSignalBlocker a(m_firEnabled), b(m_legacyAgc), c(m_phaseQuiet);
+    const bool phaseAvailable=m_open.profile==QLatin1String("PAL_VHS_LP");
+    m_phaseQuiet->setEnabled(phaseAvailable && bool(m_engine->source()));
+    m_phaseQuiet->setChecked(phaseAvailable && m_settings->flag(QStringLiteral("phase_quiet_profile")));
     m_firEnabled->setChecked(m_settings->flag(QStringLiteral("luma_fir_eq")));
     m_legacyAgc->setChecked(m_settings->flag(QStringLiteral("legacy_chroma_agc")));
     QString raw=m_settings->value(QStringLiteral("video_custom_luma_filters")).toString();
@@ -2814,8 +2824,9 @@ void MainWindow::refreshFirControls()
             rate=f.value(QStringLiteral("sample_rate_hz")).toDouble();
         }
     }
-    m_firState->setText(count==0 ? tr("FIR: no coefficients (default ready to apply)") :
-        tr("FIR: %1 taps, %2 MHz, %3").arg(count).arg(rate/1e6,0,'f',3).arg(m_firEnabled->isChecked()?tr("enabled"):tr("disabled")));
+    const QString prefix=m_phaseQuiet->isChecked()?tr("Phase Quiet base | "):QString();
+    m_firState->setText(prefix + (count==0 ? tr("FIR: no coefficients (default ready to apply)") :
+        tr("FIR: %1 taps, %2 MHz, %3").arg(count).arg(rate/1e6,0,'f',3).arg(m_firEnabled->isChecked()?tr("enabled"):tr("disabled"))));
     if (m_manualBox) m_manualBox->setEnabled(bool(m_engine->source()));
     m_firEnabled->setEnabled(bool(m_engine->source()));
     if (m_manualDelay && m_engine->source()) {
@@ -2830,6 +2841,42 @@ void MainWindow::refreshFirControls()
     // values. A saved FIR or an active manual seed must not be overwritten.
     if(count==0 && !m_manualApplying && m_manualBase.isEmpty())
         setManualFirValues(kDefaultFirDelayUs,kDefaultFirEvenPercent,kDefaultFirOddPercent);
+}
+
+void MainWindow::selectPhaseQuiet(bool enabled)
+{
+    if(!m_engine->source() || m_open.profile!=QLatin1String("PAL_VHS_LP")) {
+        refreshFirControls();
+        return;
+    }
+    // Explicit preset selection replaces the profile-level overrides. Keep
+    // unrelated decoder switches and all post-TBC / audio / export settings.
+    auto options=m_settings->changedValues(QStringLiteral("decoder"));
+    for(const auto &def:m_settings->defs()) {
+        if(def.profileParam) options.remove(def.key);
+    }
+    options.insert(QStringLiteral("phase_quiet_profile"),enabled);
+    options.insert(QStringLiteral("luma_fir_eq"),enabled);
+    QString error;
+    if(!td::Spec::create(m_engine->source(),m_open.profile,QJsonDocument(options).toJson(QJsonDocument::Compact),&error)) {
+        refreshFirControls();
+        m_firQuality->setPlainText(error);
+        return;
+    }
+    resetManualFir();
+    m_manualApplying=true;
+    for(const auto &def:m_settings->defs())
+        if(def.profileParam) m_settings->reset(def.key);
+    m_settings->setValue(QStringLiteral("phase_quiet_profile"),enabled);
+    m_settings->setValue(QStringLiteral("luma_fir_eq"),enabled);
+    m_manualApplying=false;
+    updateProfileDefaults();
+    refreshFirControls();
+    m_firQuality->setPlainText(enabled
+        ? tr("Original Phase Quiet profile loaded into B (49 taps). Manual controls add corrections to this base.")
+        : tr("Standard PAL VHS LP profile restored in B. A is unchanged."));
+    m_respecTimer.stop();
+    rebuildSpec();
 }
 
 void MainWindow::setFirEnabled(bool enabled)
@@ -3149,6 +3196,7 @@ void MainWindow::onSettingChanged(const QString &key, const QString &consumer)
         && key != QLatin1String("luma_deringing_settings")) resetManualFir();
     if(key==QLatin1String("chroma_alignment_settings")||key==QLatin1String("luma_deringing_settings")) refreshEdgeCorrections();
     if (key==QLatin1String("crosshatch_settings")) refreshCrosshatchControls();
+    if(key==QLatin1String("phase_quiet_profile")) updateProfileDefaults();
     if (SettingsPanel::isProfileMakerKey(key)) {
         refreshFirControls();
         if (!m_manualApplying && m_firQuality)

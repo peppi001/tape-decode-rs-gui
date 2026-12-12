@@ -1,5 +1,16 @@
 [
   {
+    "key": "phase_quiet_profile",
+    "label": "Phase Quiet (PAL VHS LP)",
+    "type": "bool",
+    "default": false,
+    "nullable": false,
+    "help": "Use the archived Phase Quiet LP base profile; select it in Profile Maker.",
+    "group": "profile_luma",
+    "consumer": "decoder",
+    "hidden": true
+  },
+  {
     "key": "chroma_alignment_settings",
     "label": "Chroma Alignment",
     "cli_flag": null,

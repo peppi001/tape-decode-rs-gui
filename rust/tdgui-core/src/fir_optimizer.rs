@@ -6,7 +6,7 @@ use crate::{source::SourceDesc, spec::Spec};
 
 pub fn resolved_profile(profile: &str, options: &str) -> Result<Value> {
     let args = crate::options::DecodeArgs::from_json(Some(options))?;
-    let mut p = crate::spec::load_profile_json(profile)?;
+    let mut p = crate::spec::profile_json_for_options(profile, &args)?;
     crate::tuning::apply(&args.tuning, &mut p)?;
     Ok(p)
 }
