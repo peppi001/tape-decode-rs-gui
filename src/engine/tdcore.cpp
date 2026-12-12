@@ -251,6 +251,22 @@ QByteArray optimizeFir(const SourcePtr &source, const QString &profile, const QB
     return out;
 }
 
+QByteArray firProgress(const CancelPtr &cancel)
+{
+    return cancel ? takeBytes(td_fir_progress(cancel->handle())) : QByteArray();
+}
+
+QByteArray adjustFir(const SourcePtr &source, const QString &profile, const QByteArray &options,
+                     double delay, double even, double odd, bool remove, QString *error)
+{
+    char *err = nullptr;
+    auto out = takeBytes(td_fir_adjust(source->handle(), profile.toUtf8().constData(), options.constData(),
+                                      delay, even, odd, remove, &err));
+    const QString message = takeString(err);
+    if (error) *error = message;
+    return out;
+}
+
 // --- Spec ---
 
 std::shared_ptr<Spec> Spec::create(const SourcePtr &source, const QString &profile, const QByteArray &optionsJson,

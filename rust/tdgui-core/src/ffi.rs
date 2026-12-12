@@ -23,7 +23,7 @@ use std::ffi::{c_char, c_int, CStr, CString};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use anyhow::{anyhow, bail, Context as _, Result};
 use tape_decode::DecoderMetadata;
@@ -101,7 +101,7 @@ pub struct td_export(Export);
 pub struct td_field(Field);
 
 /// A cancellation flag shared between threads.
-pub struct td_cancel(Arc<AtomicBool>);
+pub struct td_cancel(Arc<AtomicBool>, Mutex<String>);
 
 /// An input tap: one sequential reader of a source shared by several preview
 /// sessions (see `td_tap_new`). Thread-safe.
@@ -559,7 +559,32 @@ pub unsafe extern "C" fn td_fir_optimize(source: *const td_source, profile: *con
         let source = handle(source, "source")?;
         let local = AtomicBool::new(false);
         let result = crate::fir_optimizer::optimize(&source.0, str_arg(profile, "profile")?, str_arg(options, "options")?,
-            center, seconds, cancel_flag(cancel).unwrap_or(&local))?;
+            center, seconds, cancel_flag(cancel).unwrap_or(&local), |status| {
+                if let Some(c) = cancel.as_ref() {
+                    *c.1.lock().unwrap_or_else(|e|e.into_inner()) = status.to_string();
+                }
+            })?;
+        Ok(string_out(result.to_string()))
+    })
+}
+
+/// Snapshot of the current FIR search progress. Poll from the UI thread.
+#[no_mangle]
+pub unsafe extern "C" fn td_fir_progress(cancel: *const td_cancel) -> *mut c_char {
+    guard_quiet(std::ptr::null_mut(), || {
+        let Some(c)=cancel.as_ref() else { return std::ptr::null_mut(); };
+        string_out(c.1.lock().unwrap_or_else(|e|e.into_inner()).clone())
+    })
+}
+
+/// Generate a bounded FIR correction from the supplied seed options.
+#[no_mangle]
+pub unsafe extern "C" fn td_fir_adjust(source: *const td_source, profile: *const c_char, options: *const c_char,
+    delay: f64, even: f64, odd: f64, remove: bool, err_out: *mut *mut c_char) -> *mut c_char {
+    guard(err_out, std::ptr::null_mut(), || {
+        let source = handle(source, "source")?;
+        let result=crate::fir_optimizer::manual_adjust(&source.0, str_arg(profile,"profile")?, str_arg(options,"options")?,
+            delay,even,odd,remove)?;
         Ok(string_out(result.to_string()))
     })
 }
@@ -629,7 +654,7 @@ pub unsafe extern "C" fn td_tbc_json(
 /// call uses it any more.
 #[no_mangle]
 pub extern "C" fn td_cancel_new() -> *mut td_cancel {
-    Box::into_raw(Box::new(td_cancel(Arc::new(AtomicBool::new(false)))))
+    Box::into_raw(Box::new(td_cancel(Arc::new(AtomicBool::new(false)), Mutex::new(String::new()))))
 }
 
 /// Trigger the flag (any thread). Calls observing it return early.

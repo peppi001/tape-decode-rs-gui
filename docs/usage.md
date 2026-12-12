@@ -861,3 +861,18 @@ pre/post-edge residual RMS and an estimate of noise on edge plateaus. These are 
 measurements, not proof of overall tape quality. Edit FIR / response shows the FIR's
 frequency response, wrapped phase and impulse response. Export Profile JSON saves the
 flattened tape profile; Save Preset As retains all GUI options. CLI switches are separate.
+
+### Direct filter tuning and progress
+
+The focused left pane contains the FIR and legacy AGC switches, a coefficient count,
+and three manual controls (physical delay in microseconds, symmetric amplitude and
+antisymmetric phase correction in percent of the basis coefficient). Changes are
+coalesced for 250 ms and replace the correction on a frozen B seed, rather than
+accumulating once per spin-box event. Amplitude and phase also have sliders. Use B as adjustment base commits the current
+B to the *manual seed only*; Accept B still controls the A/B comparison. Remove FIR
+preserves non-FIR filters. Manual changes are bounded and decoder-validated but not
+subjected to the automatic quality gate; inspect before accepting. Auto FIR shows
+live trial counts, rejection reasons, elapsed time and the best accepted improvements.
+Pop-up tooltips are disabled by default (View > Show pop-up tooltips restores them).
+The optional Help button opens a fixed-height scrollable explanation area. The filter
+controls scroll with the existing left panel; the source, preview and timeline remain.

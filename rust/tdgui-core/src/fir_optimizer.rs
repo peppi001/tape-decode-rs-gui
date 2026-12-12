@@ -320,7 +320,26 @@ fn metrics(d:&Decoded,index:usize,edges:&[Edge])->Result<Value> {
         "plateau_noise_ire":100.0*(noise/(20.0*n)).sqrt()/(d.levels.white-d.levels.black)}))
 }
 
-pub fn optimize(source:&SourceDesc, profile:&str, options_json:&str, center:u64, seconds:f64, cancel:&AtomicBool)->Result<Value> {
+pub fn manual_adjust(source:&SourceDesc, profile:&str, options_json:&str, delay:f64, even:f64, odd:f64, remove:bool)->Result<Value> {
+    if !delay.is_finite() || !(0.025..=2.0).contains(&delay)
+        || !even.is_finite() || even.abs()>0.25 || !odd.is_finite() || odd.abs()>0.25 {
+        bail!("Invalid manual FIR adjustment");
+    }
+    let options:Value=serde_json::from_str(options_json)?;
+    let mut p=resolved_profile(profile,options_json)?;
+    if remove || !options["luma_fir_eq"].as_bool().unwrap_or(false) { p=without_fir(p); }
+    if !remove {
+        p=perturb(&p,source.rf_hz/1e6,delay,even,odd)?
+            .context("Correction exceeds the FIR energy or 129-tap limit; reduce the adjustment")?;
+    }
+    let out=options_for(&options,&p)?;
+    // Validate with the same decoder constructor used by the preview.
+    Spec::new(source,profile,Some(&out.to_string()))?;
+    Ok(json!({"luma_fir_eq":out["luma_fir_eq"],"video_custom_luma_filters":out["video_custom_luma_filters"]}))
+}
+
+pub fn optimize(source:&SourceDesc, profile:&str, options_json:&str, center:u64, seconds:f64, cancel:&AtomicBool,
+    mut progress:impl FnMut(Value))->Result<Value> {
     if !seconds.is_finite() || !(0.25..=2.0).contains(&seconds) || !source.rf_hz.is_finite() || source.rf_hz<=0.0 { bail!("Invalid analysis duration or sample rate"); }
     let count=(seconds*source.rf_hz).round() as u64;
     if count>200_000_000 { bail!("Analysis exceeds 200 million RF samples"); }
@@ -330,7 +349,9 @@ pub fn optimize(source:&SourceDesc, profile:&str, options_json:&str, center:u64,
     let options:Value=serde_json::from_str(options_json)?;
     let mut input=resolved_profile(profile,options_json)?;
     if !options["luma_fir_eq"].as_bool().unwrap_or(false) { input=without_fir(input); }
+    progress(json!({"phase":"Decoding initial sample","trial":0,"total":65}));
     let initial=decode(source,profile,&options,start,end,cancel)?;
+    progress(json!({"phase":"Measuring edges and coherent detail","trial":0,"total":65}));
     let index=initial.fields.len()/2;
     let train=index; let v1=index-2; let v2=index+2;
     let fields=[train,v1,v2];
@@ -349,7 +370,8 @@ pub fn optimize(source:&SourceDesc, profile:&str, options_json:&str, center:u64,
     if start1<=1e-12||start2<=1e-12 { return Ok(json!({"changed":false,"summary":"No FIR change: edge error is already negligible.","before":before})); }
     let mut best=1.0; let mut best_train=1.0; let mut best_valid=1.0;
     let mut best_profile=input.clone();
-    let mut tested=0; let mut rejected_sync=0; let mut rejected_detail=0; let mut improved=0;
+    let mut tested=0; let mut rejected_sync=0; let mut rejected_detail=0; let mut rejected_score=0; let mut improved=0;
+    let mut best_measured:Option<(f64,f64)>=None;
     let mut detail=json!({}); let mut after=before.clone();
     let stages=[(0.12,0.035),(0.25,0.035),(0.45,0.035),(0.70,0.035),(0.95,0.025),(1.2,0.02),
         (0.12,0.012),(0.25,0.012),(0.45,0.012),(0.70,0.012)];
@@ -359,9 +381,13 @@ pub fn optimize(source:&SourceDesc, profile:&str, options_json:&str, center:u64,
             plans.push((delay,step*even,step*odd));
         }
     }
+    let total=plans.len();
     let mut stage_seed=best_profile.clone(); let mut prev_delay=-1.0; let mut prev_group=0;
     for (i,(delay,even,odd)) in plans.into_iter().enumerate() {
         check(cancel)?;
+        progress(json!({"phase":"Searching FIR candidates","trial":i+1,"total":total,
+            "tested":tested,"accepted":improved,"alignment_rejects":rejected_sync,"detail_rejects":rejected_detail,
+            "score_rejects":rejected_score,"best_train_pct":100.0*(1.0-best_train),"best_valid_pct":100.0*(1.0-best_valid)}));
         let group=if i==0{0}else if i<=48{1}else{2};
         if delay!=prev_delay||group!=prev_group { stage_seed=best_profile.clone();prev_delay=delay;prev_group=group; }
         let p=if i==0 { without_fir(input.clone()) } else {
@@ -373,7 +399,8 @@ pub fn optimize(source:&SourceDesc, profile:&str, options_json:&str, center:u64,
         if !compatible(&initial,&trial) { rejected_sync+=1; continue; }
         let (s1,s2)=measure(&trial)?;
         let (r1,r2)=(ratio(s1,start1),ratio(s2,start2));
-        if !accepted(s1,s2,start1,start2,best) {continue}
+        if best_measured.is_none_or(|(a,b)| r1+r2<a+b) {best_measured=Some((r1,r2));}
+        if !accepted(s1,s2,start1,start2,best) {rejected_score+=1;continue}
         let mut min_detail=1.0_f64;let mut min_local=1.0_f64;let mut min_slope=1.0_f64;let mut ok=true;
         for (j,&idx) in fields.iter().enumerate() {
             let q=check_detail(&detail_refs[j],trial.g,trial.field(idx)?,trial.levels.white-trial.levels.black);
@@ -388,9 +415,19 @@ pub fn optimize(source:&SourceDesc, profile:&str, options_json:&str, center:u64,
         after=metrics(&trial,index,&e1)?;
     }
     check(cancel)?;
-    let summary=format!("{}: {} tested, {} accepted, {} alignment rejects, {} detail rejects. Edge improvement {:.2}% / validation {:.2}%.",
-        if improved==0 {"No FIR change; original retained"} else {"FIR search complete"},tested,improved,rejected_sync,rejected_detail,
+    progress(json!({"phase":"Search finished","trial":total,"total":total,"tested":tested,"accepted":improved,
+        "alignment_rejects":rejected_sync,"detail_rejects":rejected_detail,"score_rejects":rejected_score,
+        "best_train_pct":100.0*(1.0-best_train),"best_valid_pct":100.0*(1.0-best_valid)}));
+    let mut summary=format!("{}: {} tested, {} accepted, {} alignment rejects, {} detail rejects, {} edge-score rejects. Edge improvement {:.2}% / validation {:.2}%.",
+        if improved==0 {"No FIR change; original retained"} else {"FIR search complete"},tested,improved,rejected_sync,rejected_detail,rejected_score,
         100.0*(1.0-best_train),100.0*(1.0-best_valid));
+    if improved==0 {
+        if let Some((a,b))=best_measured {
+            summary+=&format!(" Best measured edge error: {:.2}% / {:.2}% of baseline.",100.0*a,100.0*b);
+        } else {
+            summary+=" No aligned candidate could be measured; try a different section.";
+        }
+    }
     if improved==0 { return Ok(json!({"changed":false,"summary":summary,"before":before,"after":after,"detail":detail})); }
     let out=options_for(&options,&best_profile)?;
     Ok(json!({"changed":true,"summary":summary,"before":before,"after":after,"detail":detail,
@@ -440,6 +477,18 @@ mod tests {
         }
         let q=check_detail(&reference,g,&blurred,scale);
         assert!(!q.ok&&q.global_min<0.90,"{q:?}");
+    }
+    #[test]fn custom_motor_manual_basis_controls(){
+        let base=json!({"decoder_params":{"video_custom_luma_filters":null}});
+        let p=perturb(&base,40.0,0.25,0.03,-0.02).unwrap().unwrap();
+        let f=&p["decoder_params"]["video_custom_luma_filters"][0];
+        let taps=f["taps"].as_array().unwrap();
+        assert_eq!(f["anchor"],10);
+        assert!((taps[0].as_f64().unwrap()-0.05).abs()<1e-12);
+        assert!((taps[10].as_f64().unwrap()-0.94).abs()<1e-12);
+        assert!((taps[20].as_f64().unwrap()-0.01).abs()<1e-12);
+        assert!((taps.iter().map(|t|t.as_f64().unwrap()).sum::<f64>()-1.0).abs()<1e-12);
+        assert!(perturb(&base,40.0,0.25,0.5,0.0).unwrap().is_none());
     }
     #[test]fn custom_motor_candidate_unity_dc(){
         let p=candidate(&json!({"decoder_params":{"video_custom_luma_filters":null}}),40.0,28,-0.025,0.05).unwrap();

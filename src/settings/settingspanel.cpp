@@ -86,6 +86,11 @@ SettingsPanel::SettingsPanel(SettingsModel *model, QWidget *parent) : QWidget(pa
     auto *modeRow = new QHBoxLayout;
     modeRow->setContentsMargins(6, 6, 6, 0);
     modeRow->addWidget(m_mode, 1);
+    auto *helpToggle = new QToolButton;
+    helpToggle->setText(tr("Help"));
+    helpToggle->setCheckable(true);
+    helpToggle->setChecked(QSettings().value(QStringLiteral("settingsPanel/showHelp"), false).toBool());
+    modeRow->addWidget(helpToggle);
     outer->addLayout(modeRow);
     connect(m_mode, &QComboBox::currentIndexChanged, this, [this](int) {
         setProfileMakerMode(m_mode->currentData().toBool());
@@ -161,6 +166,20 @@ SettingsPanel::SettingsPanel(SettingsModel *model, QWidget *parent) : QWidget(pa
     hl->setContentsMargins(6, 4, 6, 6);
     hl->addWidget(m_help);
     outer->addLayout(hl);
+    // Optional fixed-height scrollable help, never a popup or resizing label.
+    hl->removeWidget(m_help);
+    auto *helpScroll = new QScrollArea;
+    helpScroll->setWidgetResizable(true);
+    helpScroll->setWidget(m_help);
+    helpScroll->setFixedHeight(m_help->fontMetrics().lineSpacing()*5+20);
+    m_help->setMaximumHeight(16777215); // QWidget's maximum size
+    m_help->setSizePolicy(QSizePolicy::Preferred,QSizePolicy::Minimum);
+    hl->addWidget(helpScroll);
+    helpScroll->setVisible(helpToggle->isChecked());
+    connect(helpToggle,&QToolButton::toggled,this,[helpScroll](bool on) {
+        helpScroll->setVisible(on);
+        QSettings().setValue(QStringLiteral("settingsPanel/showHelp"),on);
+    });
     showHelp(QString());
 
     connect(m_filter, &QLineEdit::textChanged, this, &SettingsPanel::applyFilter);
@@ -214,7 +233,7 @@ void SettingsPanel::addFilterAction(QAction *action)
 void SettingsPanel::setProfileMakerActions(QWidget *actions)
 {
     m_profileActions = actions;
-    static_cast<QVBoxLayout *>(layout())->insertWidget(1, actions);
+    static_cast<QVBoxLayout *>(m_inner->layout())->insertWidget(0, actions);
     actions->setVisible(m_profileMakerMode);
 }
 
@@ -225,6 +244,7 @@ void SettingsPanel::setProfileMakerMode(bool enabled)
     m_profileMakerMode = enabled;
     m_mode->setCurrentIndex(enabled ? 0 : 1);
     m_filter->clear();
+    m_filter->setVisible(!enabled);
     m_changedOnly->setChecked(false);
     for (QWidget *w : m_allModeActions)
         w->setVisible(!enabled);
@@ -580,7 +600,7 @@ void SettingsPanel::applyFilter(const QString &text)
     // Match label, key and group title first; the help text only when nothing else matches.
     auto matches = [&](const QString &key, const Row &row, bool useHelp) {
         const SettingDef *d = m_model->def(key);
-        if (m_profileMakerMode && !isProfileMakerKey(key))
+        if (m_profileMakerMode && (!isProfileMakerKey(key) || m_profileActions))
             return false;
         if (m_changedOnly->isChecked() && m_model->isDefault(key))
             return false;
@@ -624,7 +644,7 @@ void SettingsPanel::applyFilter(const QString &text)
         h->setVisible(!narrowed);
     m_noMatch->setText(m_changedOnly->isChecked() && text.isEmpty() ? tr("No settings differ from their defaults.")
                                                                      : tr("No settings match."));
-    m_noMatch->setVisible(narrowed && shown == 0);
+    m_noMatch->setVisible(!m_profileMakerMode && narrowed && shown == 0);
 }
 
 QList<const SettingDef *> SettingsPanel::changedDefs() const

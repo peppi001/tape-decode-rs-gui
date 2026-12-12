@@ -34,6 +34,10 @@ class QAction;
 class QToolBar;
 class QToolButton;
 class QPushButton;
+class QProgressBar;
+class QSlider;
+class QPlainTextEdit;
+class QCheckBox;
 class QMenu;
 class QDockWidget;
 class QTabWidget;
@@ -110,6 +114,7 @@ protected:
     void dragEnterEvent(QDragEnterEvent *event) override;
     void dropEvent(QDropEvent *event) override;
     void changeEvent(QEvent *event) override;
+    bool eventFilter(QObject *watched, QEvent *event) override;
 
 private:
     void buildUi();
@@ -133,6 +138,10 @@ private:
     void clearPicture();
     void resetComparison();
     void startFirOptimization();
+    void pollFirProgress();
+    void applyManualFir(bool remove = false);
+    void resetManualFir();
+    void refreshFirControls();
     void editFir();
     void exportFirProfile();
     void updateComparison();
@@ -219,8 +228,25 @@ private:
     QPushButton *m_revertComparison = nullptr;
     QLabel *m_comparisonInfo = nullptr;
     QPushButton *m_autoFir = nullptr;
-    QLabel *m_firQuality = nullptr;
+    QPlainTextEdit *m_firQuality = nullptr;
     QDoubleSpinBox *m_firDuration = nullptr;
+    QProgressBar *m_firProgress = nullptr;
+    QLabel *m_firProgressText = nullptr;
+    QLabel *m_firState = nullptr;
+    QCheckBox *m_firEnabled = nullptr;
+    QCheckBox *m_legacyAgc = nullptr;
+    QWidget *m_manualBox = nullptr;
+    QDoubleSpinBox *m_manualDelay = nullptr;
+    QDoubleSpinBox *m_manualEven = nullptr;
+    QDoubleSpinBox *m_manualOdd = nullptr;
+    QSlider *m_evenSlider = nullptr;
+    QSlider *m_oddSlider = nullptr;
+    QByteArray m_manualBase;
+    bool m_manualApplying = false;
+    bool m_showTooltips = false;
+    QTimer m_manualTimer;
+    QTimer m_firPoll;
+    QElapsedTimer m_firClock;
     td::CancelPtr m_firCancel;
     struct FirJob {
         td::SourcePtr source;

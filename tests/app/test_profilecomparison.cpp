@@ -1,5 +1,6 @@
 #include <QtTest>
 #include <QLabel>
+#include <QScrollArea>
 #include "settings/settingspanel.h"
 #include "widgets/videoview.h"
 
@@ -62,6 +63,27 @@ private slots:
         view.setComparisonEnabled(false);
     }
 
+    void focusedControlsRemainInScrollArea()
+    {
+        SettingsModel model;
+        model.loadBuiltinSchemas();
+        SettingsPanel panel(&model);
+        auto *controls=new QWidget;
+        controls->setObjectName(QStringLiteral("focusedControls"));
+        panel.setProfileMakerActions(controls);
+        panel.setProfileMakerMode(true);
+        QVERIFY(!controls->isHidden());
+        QVERIFY(controls->parentWidget()!=&panel);
+        QWidget *p=controls->parentWidget();
+        bool scroll=false;
+        while(p) {
+            if(qobject_cast<QScrollArea *>(p)) {scroll=true;break;}
+            p=p->parentWidget();
+        }
+        QVERIFY(scroll);
+        panel.setProfileMakerMode(false);
+        QVERIFY(controls->isHidden());
+    }
     void filterPanel()
     {
         SettingsModel model;

@@ -341,6 +341,10 @@ char *td_resolved_profile_json(const char *profile, const char *options, char **
 char *td_fir_optimize(const struct td_source *source, const char *profile, const char *options,
                       uint64_t center, double seconds, const struct td_cancel *cancel, char **err_out);
 
+char *td_fir_progress(const struct td_cancel *cancel);
+char *td_fir_adjust(const struct td_source *source, const char *profile, const char *options,
+                    double delay, double even, double odd, bool remove, char **err_out);
+
 struct td_spec *td_spec_new(const struct td_source *source,
                             const char *profile_name_or_path,
                             const char *options_json,
