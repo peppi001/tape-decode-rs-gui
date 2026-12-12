@@ -429,6 +429,8 @@ void MainWindow::buildUi()
     abLayout->addWidget(m_firQuality);
     abLayout->addWidget(manual);
     abLayout->addWidget(buildCrosshatchPanel());
+    abLayout->addWidget(buildEdgeCorrectionPanel(true));
+    abLayout->addWidget(buildEdgeCorrectionPanel(false));
     abLayout->addWidget(exportProfile);
     abLayout->addWidget(saveProfile);
     connect(exportProfile, &QPushButton::clicked, this, &MainWindow::exportFirProfile);
@@ -2631,10 +2633,156 @@ void MainWindow::applyCrosshatchControls()
         QString::fromUtf8(QJsonDocument(m_crosshatchDraft).toJson(QJsonDocument::Compact)));
 }
 
+QWidget *MainWindow::buildEdgeCorrectionPanel(bool chroma)
+{
+    auto &controls=chroma?m_chromaCorrection:m_lumaCorrection;
+    // The member object outlives every connected widget.
+    auto *c=&controls;
+    const QString key=chroma?QStringLiteral("chroma_alignment_settings"):QStringLiteral("luma_deringing_settings");
+    auto *group=new QGroupBox(chroma?tr("Chroma Alignment"):tr("Luma Deringing"));
+    controls.box=group;
+    group->setObjectName(chroma?QStringLiteral("chromaAlignment"):QStringLiteral("lumaDeringing"));
+    auto *layout=new QVBoxLayout(group);
+    controls.enabled=new QCheckBox(chroma?tr("Enable chroma alignment"):tr("Enable luma deringing"));
+    controls.enabled->setObjectName(key+QStringLiteral("_enabled"));
+    controls.defaults.insert(QStringLiteral("enabled"),false);
+    layout->addWidget(controls.enabled);
+    auto *body=new QWidget;
+    auto *form=new QFormLayout(body);
+    form->setContentsMargins(0,0,0,0);
+    layout->addWidget(body);
+    auto number=[&](const QString &name,const QString &label,double value,double low,double high,double step,int decimals,const QString &suffix=QString()){
+        auto *spin=new QDoubleSpinBox;
+        spin->setObjectName(key+QLatin1Char('_')+name);
+        spin->setDecimals(decimals);
+        spin->setRange(low,high);spin->setSingleStep(step);spin->setValue(value);
+        spin->setSuffix(suffix);spin->setKeyboardTracking(false);
+        form->addRow(label,spin);
+        controls.numbers.insert(name,spin);
+        controls.defaults.insert(name,value);
+        connect(spin,&QDoubleSpinBox::valueChanged,this,[this,c,key](double){applyEdgeCorrection(*c,key);});
+        return spin;
+    };
+    auto flag=[&](const QString &name,const QString &label,bool value){
+        auto *check=new QCheckBox(label);
+        check->setObjectName(key+QLatin1Char('_')+name);
+        check->setChecked(value);form->addRow(check);
+        controls.flags.insert(name,check);controls.defaults.insert(name,value);
+        connect(check,&QCheckBox::toggled,this,[this,c,key](bool){applyEdgeCorrection(*c,key);});
+        return check;
+    };
+    if(chroma){
+        number(QStringLiteral("horizontal_shift"),tr("Horizontal shift"),-2.75,-64,64,0.25,2,tr(" samples"));
+        number(QStringLiteral("edge_strength"),tr("Color edge strength"),0,0,1,0.01,2);
+        number(QStringLiteral("edge_radius_us"),tr("Edge radius"),0.6,0.2,2,0.05,2,tr(" us"));
+        auto *hint=new QLabel(tr("Negative = left, positive = right. -2.75 TBC samples is the starting value from the earlier PAL measurement; adjust for each recording."));
+        hint->setWordWrap(true);
+        layout->addWidget(hint);
+        auto *neutral=new QPushButton(tr("Zero horizontal shift"));
+        form->addRow(neutral);
+        connect(neutral,&QPushButton::clicked,this,[c]{c->numbers.value(QStringLiteral("horizontal_shift"))->setValue(0);});
+    }else{
+        number(QStringLiteral("strength"),tr("Deringing strength"),0.85,0,1,0.01,2);
+        number(QStringLiteral("radius"),tr("Ringing radius"),20,12,40,1,0,tr(" PAL samples"));
+        number(QStringLiteral("edge_threshold"),tr("Edge threshold"),4000,1000,20000,100,0);
+        number(QStringLiteral("detail_protection"),tr("Detail protection"),0.5,0,1,0.01,2);
+        flag(QStringLiteral("auto_amplitude"),tr("Automatic rebound amplitude"),true);
+        number(QStringLiteral("rebound_fraction"),tr("Rebound / edge amplitude"),0.16,0.01,0.30,0.01,2);
+        flag(QStringLiteral("fine_text"),tr("Fine text / long rebound"),false);
+        number(QStringLiteral("positive_strength"),tr("Positive rebound strength"),0.35,0,1,0.01,2);
+        number(QStringLiteral("negative_strength"),tr("Negative rebound strength"),0.85,0,1,0.01,2);
+        number(QStringLiteral("rebound_delay"),tr("Rebound delay"),13,8,24,0.25,2,tr(" PAL samples"));
+        number(QStringLiteral("decay_length"),tr("Decay length"),28,16,48,1,0,tr(" PAL samples"));
+        flag(QStringLiteral("pre_ringing"),tr("Pre-ringing correction"),false);
+        flag(QStringLiteral("overlap"),tr("Overlapping edge correction"),false);
+        number(QStringLiteral("pre_strength"),tr("Pre-ringing strength"),0.70,0,1,0.01,2);
+        number(QStringLiteral("pre_delay"),tr("Pre-ringing delay"),12,7,22,0.25,2,tr(" PAL samples"));
+        number(QStringLiteral("pre_radius"),tr("Pre-ringing radius"),24,16,40,1,0,tr(" PAL samples"));
+        auto *presets=new QComboBox;
+        presets->setObjectName(QStringLiteral("deringingPreset"));
+        presets->addItems({tr("Choose factory preset..."),tr("Default"),tr("Text shadow"),tr("Two-sided text")});
+        layout->addWidget(presets);
+        connect(presets,&QComboBox::activated,this,[this,c,key,presets](int index){
+            if(index==0)return;
+            auto p=c->defaults;
+            p.insert(QStringLiteral("enabled"),true);
+            p.insert(QStringLiteral("fine_text"),index>=2);
+            p.insert(QStringLiteral("pre_ringing"),index==3);
+            p.insert(QStringLiteral("overlap"),index==3);
+            m_settings->setValue(key,QString::fromUtf8(QJsonDocument(p).toJson(QJsonDocument::Compact)));
+            refreshEdgeCorrection(*c,key);
+            presets->setCurrentIndex(0);
+        });
+    }
+    auto *reset=new QPushButton(tr("Reset parameters"));
+    layout->addWidget(reset);
+    connect(reset,&QPushButton::clicked,this,[this,c,key]{
+        auto p=c->defaults;
+        p.insert(QStringLiteral("enabled"),c->enabled->isChecked());
+        m_settings->setValue(key,QString::fromUtf8(QJsonDocument(p).toJson(QJsonDocument::Compact)));
+        refreshEdgeCorrection(*c,key);
+    });
+    connect(controls.enabled,&QCheckBox::toggled,this,[this,c,key](bool){applyEdgeCorrection(*c,key);});
+    refreshEdgeCorrection(controls,key);
+    return group;
+}
+
+void MainWindow::refreshEdgeCorrection(EdgeControls &c,const QString &key)
+{
+    if(!c.enabled)return;
+    const auto loaded=QJsonDocument::fromJson(m_settings->value(key).toString().toUtf8()).object();
+    auto values=c.defaults;
+    for(auto i=loaded.begin();i!=loaded.end();++i)values.insert(i.key(),i.value());
+    const bool enabled=values.value(QStringLiteral("enabled")).toBool();
+    {
+        const QSignalBlocker block(c.enabled);
+        c.enabled->setChecked(enabled);
+    }
+    for(auto i=c.flags.cbegin();i!=c.flags.cend();++i){
+        const QSignalBlocker block(i.value());
+        i.value()->setChecked(values.value(i.key()).toBool());
+        i.value()->setEnabled(enabled);
+    }
+    for(auto i=c.numbers.cbegin();i!=c.numbers.cend();++i){
+        const QSignalBlocker block(i.value());
+        i.value()->setValue(values.value(i.key()).toDouble());
+        bool active=enabled;
+        if(i.key()==QLatin1String("rebound_fraction"))
+            active=active&&!values.value(QStringLiteral("auto_amplitude")).toBool();
+        if(i.key()==QLatin1String("positive_strength")||i.key()==QLatin1String("negative_strength")||
+           i.key()==QLatin1String("rebound_delay")||i.key()==QLatin1String("decay_length"))
+            active=active&&(values.value(QStringLiteral("fine_text")).toBool()||values.value(QStringLiteral("overlap")).toBool());
+        if(i.key().startsWith(QLatin1String("pre_")))
+            active=active&&(values.value(QStringLiteral("pre_ringing")).toBool()||values.value(QStringLiteral("overlap")).toBool());
+        i.value()->setEnabled(active);
+    }
+}
+
+void MainWindow::refreshEdgeCorrections()
+{
+    refreshEdgeCorrection(m_chromaCorrection,QStringLiteral("chroma_alignment_settings"));
+    refreshEdgeCorrection(m_lumaCorrection,QStringLiteral("luma_deringing_settings"));
+}
+
+void MainWindow::applyEdgeCorrection(EdgeControls &c,const QString &key)
+{
+    QJsonObject p;
+    p.insert(QStringLiteral("enabled"),c.enabled->isChecked());
+    for(auto i=c.flags.cbegin();i!=c.flags.cend();++i)p.insert(i.key(),i.value()->isChecked());
+    for(auto i=c.numbers.cbegin();i!=c.numbers.cend();++i){
+        // Rust usize fields must serialize as integers, not decimal values.
+        if(i.value()->decimals()==0)p.insert(i.key(),qRound(i.value()->value()));
+        else p.insert(i.key(),i.value()->value());
+    }
+    m_settings->setValue(key,QString::fromUtf8(QJsonDocument(p).toJson(QJsonDocument::Compact)));
+    refreshEdgeCorrection(c,key);
+}
+
 void MainWindow::refreshFirControls()
 {
     if (!m_firEnabled) return;
     refreshCrosshatchControls();
+    refreshEdgeCorrections();
     const QSignalBlocker a(m_firEnabled), b(m_legacyAgc);
     m_firEnabled->setChecked(m_settings->flag(QStringLiteral("luma_fir_eq")));
     m_legacyAgc->setChecked(m_settings->flag(QStringLiteral("legacy_chroma_agc")));
@@ -2758,7 +2906,7 @@ void MainWindow::exportFirProfile()
     if (!out.open(QIODevice::WriteOnly) || out.write(data)!=data.size() || !out.commit()) {
         QMessageBox::warning(this,tr("Export Profile"),out.errorString());return;
     }
-    QMessageBox::information(this,tr("Export Profile"),tr("Profile saved. For CLI decoding, use --profile-file and enable --luma-fir-eq and --legacy-chroma-agc as appropriate. Crosshatch is a GUI-native post-TBC stage; save a GUI preset for the complete settings."));
+    QMessageBox::information(this,tr("Export Profile"),tr("Profile saved. For CLI decoding, use --profile-file and enable --luma-fir-eq and --legacy-chroma-agc as appropriate. Crosshatch, Chroma Alignment and Luma Deringing are GUI-native post-TBC stages; save a GUI preset for the complete settings."));
 }
 
 void MainWindow::clearBeforeCache()
@@ -2961,7 +3109,10 @@ void MainWindow::onSettingChanged(const QString &key, const QString &consumer)
 {
     if (consumer == QLatin1String("decoder") && !m_manualApplying
         && key != QLatin1String("legacy_chroma_agc")
-        && key != QLatin1String("crosshatch_settings")) resetManualFir();
+        && key != QLatin1String("crosshatch_settings")
+        && key != QLatin1String("chroma_alignment_settings")
+        && key != QLatin1String("luma_deringing_settings")) resetManualFir();
+    if(key==QLatin1String("chroma_alignment_settings")||key==QLatin1String("luma_deringing_settings")) refreshEdgeCorrections();
     if (key==QLatin1String("crosshatch_settings")) refreshCrosshatchControls();
     if (SettingsPanel::isProfileMakerKey(key)) {
         refreshFirControls();

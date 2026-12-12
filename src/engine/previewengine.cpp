@@ -448,6 +448,12 @@ td::SpecPtr PreviewEngine::sessionSpec(const td::SpecPtr &spec, bool lumaOnly)
         const auto cross=QJsonDocument::fromJson(o.value(QStringLiteral("crosshatch_settings")).toString().toUtf8()).object();
         if (!cross.isEmpty() && cross.value(QStringLiteral("preset")).toString()!=QLatin1String("off")
             && cross.value(QStringLiteral("mix")).toDouble(1.0)>0.0) return spec;
+        // Keep the native color spec for optional post-TBC corrections.
+        // Luma-only display must not silently disable the configured stage.
+        for (const QString &key : {QStringLiteral("chroma_alignment_settings"),QStringLiteral("luma_deringing_settings")}) {
+            const auto correction=QJsonDocument::fromJson(o.value(key).toString().toUtf8()).object();
+            if(correction.value(QStringLiteral("enabled")).toBool()) return spec;
+        }
         o.insert(QStringLiteral("skip_chroma"), true);
         QString err;
         m_lumaSpec = td::Spec::create(m_source, spec->profile(), QJsonDocument(o).toJson(QJsonDocument::Compact), &err);

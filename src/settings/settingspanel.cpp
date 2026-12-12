@@ -746,6 +746,10 @@ QString SettingsPanel::commandLineText() const
             comments << tr("%1: tape-decode skips chroma when --chroma-out is left out").arg(d.label);
             continue;
         }
+        if (d.key==QLatin1String("crosshatch_settings") || d.key==QLatin1String("chroma_alignment_settings") || d.key==QLatin1String("luma_deringing_settings")) {
+            comments << tr("%1: GUI-native post-TBC correction; save a GUI preset").arg(d.label);
+            continue;
+        }
         const QString flag = !d.cliFlag.isEmpty() ? d.cliFlag : QStringLiteral("--") + QString(d.key).replace(QLatin1Char('_'), QLatin1Char('-'));
         if (v.isNull() || v.isUndefined())
             continue; // "Auto" is the CLI default

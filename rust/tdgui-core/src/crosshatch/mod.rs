@@ -4,6 +4,8 @@ mod dsp;
 mod ntsc;
 mod pal;
 mod settings;
+mod chroma_adjust;
+mod deringing;
 use dsp::Shape;
 pub(crate) use settings::{PalBand,PalSettings};
 use anyhow::{ensure,Context,Result};
@@ -59,27 +61,32 @@ impl Default for Settings {
     fn default()->Self {Self{preset:Preset::Off,mix:1.0,pal:PalSettings::default(),notch:1.0,spatial:1.0,temporal:1.0,fundamental:1.0,second:1.0}}
 }
 #[derive(Clone)]
-pub(crate) struct Config {settings:Settings,geometry:Geometry,spf:u64}
+pub(crate) struct Config {settings:Settings,geometry:Geometry,spf:u64,chroma:chroma_adjust::ChromaSettings,deringing:deringing::DeringingSettings}
 impl Config {
-    pub(crate) fn new(text:&str,info:&VideoInfo)->Result<Option<Self>> {
+    pub(crate) fn new(text:&str,chroma_text:&str,deringing_text:&str,info:&VideoInfo)->Result<Option<Self>> {
         let settings:Settings=if text.trim().is_empty(){Settings::default()}else{serde_json::from_str(text).context("Invalid Crosshatch Remover settings")?};
         for v in [settings.mix,settings.notch,settings.spatial,settings.temporal,settings.fundamental,settings.second] {
             ensure!((0.0..=1.0).contains(&v),"Crosshatch strength must be between 0 and 1");
         }
         settings.pal.validate()?;
-        if settings.preset==Preset::Off||settings.mix==0.0{return Ok(None)}
+        let chroma=if chroma_text.trim().is_empty(){chroma_adjust::ChromaSettings::default()}else{chroma_adjust::ChromaSettings::from_json(chroma_text).context("Invalid Chroma Alignment settings")?};
+        let deringing=if deringing_text.trim().is_empty(){deringing::DeringingSettings::default()}else{deringing::DeringingSettings::from_json(deringing_text).context("Invalid Luma Deringing settings")?};
+        let cross_active=settings.preset!=Preset::Off&&settings.mix!=0.0;
+        if !cross_active&&!chroma.active()&&!deringing.active(){return Ok(None)}
+        let mut settings=settings;
+        if !cross_active { settings.preset=Preset::Off; }
         let system=match info.color_system {"PAL"=>System::PAL,"NTSC"=>System::NTSC,_=>anyhow::bail!("Crosshatch Remover requires PAL or NTSC colour")};
-        ensure!(info.has_chroma,"Crosshatch Remover needs decoded chroma");
-        ensure!(matches!((system,settings.preset),(System::PAL,Preset::PalDefault|Preset::PalExtreme)|(System::NTSC,Preset::NtscDefault)),
+        ensure!(!(cross_active||chroma.active())||info.has_chroma,"Crosshatch Remover and Chroma Alignment need decoded chroma");
+        ensure!(!cross_active||matches!((system,settings.preset),(System::PAL,Preset::PalDefault|Preset::PalExtreme)|(System::NTSC,Preset::NtscDefault)),
             "Crosshatch preset does not match the capture standard; choose Off or the matching preset");
         let m=&info.metadata;
         let geometry=Geometry{system,width:m.field_width,height:m.field_height,sample_rate:m.sample_rate,x0:usize::try_from(m.active_video_start)?,x1:usize::try_from(m.active_video_end)?};
         geometry.validate()?;
-        Ok(Some(Self{settings,geometry,spf:info.rf_samples_per_field}))
+        Ok(Some(Self{settings,geometry,spf:info.rf_samples_per_field,chroma,deringing}))
     }
     fn extreme(&self)->bool { self.settings.preset==Preset::PalExtreme }
 }
-enum Prepared {Single(Vec<u16>),Extreme(pal::Prepared)}
+enum Prepared {Bypass,Single(Vec<u16>),Extreme(pal::Prepared)}
 struct Entry {field:Field,meta:FieldMeta,prepared:Prepared}
 struct History {loc:u64,meta:FieldMeta,prepared:Prepared}
 pub(crate) struct Stream {config:Config,pending:VecDeque<Entry>,history:VecDeque<History>}
@@ -88,17 +95,24 @@ impl Stream {
     pub(crate) fn is_empty(&self)->bool {self.pending.is_empty()}
     pub(crate) fn push(&mut self,field:Field)->Result<Option<Field>> {
         let g=&self.config.geometry;let s=&self.config.settings;
-        let y=field.luma();let c=field.chroma().context("Crosshatch Remover received no chroma")?;
-        ensure!(y.len()==g.samples()&&c.len()==y.len(),"Crosshatch field geometry mismatch");
+        let y=field.luma();
+        ensure!(y.len()==g.samples(),"Post-TBC luma field geometry mismatch");
+        if s.preset!=Preset::Off||self.config.chroma.active(){
+            let c=field.chroma().context("Post-TBC correction received no chroma")?;
+            ensure!(c.len()==y.len(),"Post-TBC chroma field geometry mismatch");
+        }
         let info=&field.inner.info;
         let meta=FieldMeta{is_first_field:info.is_first_field,is_duplicate_field:info.is_duplicate_field,
             dropouts:Dropouts{field_line:info.drop_outs.as_ref().map(|d|d.field_line.iter().map(|&v|v as usize).collect()).unwrap_or_default()}};
-        let prepared=dsp::with_fft_gaussian(true,||match s.preset {
+        let prepared=if s.preset==Preset::Off {Prepared::Bypass} else {
+            // Validate above; crosshatch analysis always uses the unshifted C.
+            let c=field.chroma().context("Crosshatch Remover received no chroma")?;
+            dsp::with_fft_gaussian(true,||match s.preset {
             Preset::PalDefault=>Prepared::Single(pal::correct_detail(y,c,&meta,g,&s.pal).0),
             Preset::NtscDefault=>Prepared::Single(ntsc::correct_with_strength(y,c,&meta,g,s.fundamental,s.second).0),
             Preset::PalExtreme=>Prepared::Extreme(pal::prepare_with_strength(y,c,&meta,g,s.notch,s.spatial)),
             Preset::Off=>unreachable!(),
-        });
+        })};
         self.pending.push_back(Entry{field,meta,prepared});
         if self.pending.len()>(if self.config.extreme(){4}else{0}) {Ok(self.pop())}else{Ok(None)}
     }
@@ -107,6 +121,7 @@ impl Stream {
         let loc=field.inner.info.file_loc;
         let g=&self.config.geometry;let s=&self.config.settings;
         let mut out=match &prepared {
+            Prepared::Bypass=>field.luma().to_vec(),
             Prepared::Single(y)=>y.clone(),
             Prepared::Extreme(p)=>{
                 let mut refs=Vec::new();
@@ -132,10 +147,25 @@ impl Stream {
                 dsp::with_fft_gaussian(true,||pal::finish_with_strength(p,&refs,g,s.temporal))
             }
         };
-        if s.mix!=1.0 {
+        if s.preset!=Preset::Off && s.mix!=1.0 {
             for (v,&y) in out.iter_mut().zip(field.luma()) {*v=dsp::u16_round(y as f64+(*v as f64-y as f64)*s.mix);}
         }
-        field.set_corrected_luma(out);
+        // Same order as the standalone workflow: crosshatch then edge-local
+        // luma deringing. Chroma alignment is independent and runs last,
+        // so it never changes the chroma confidence used by crosshatch.
+        if self.config.deringing.active(){
+            out=deringing::correct(&out,&meta,g,self.config.deringing);
+        }
+        if s.preset!=Preset::Off || self.config.deringing.active(){
+            field.set_corrected_luma(out);
+        }
+        if self.config.chroma.active(){
+            // The input was validated in push(); it remains unchanged until now.
+            if let Some(c)=field.chroma(){
+                let corrected=chroma_adjust::correct(c,&meta,g,self.config.chroma);
+                field.set_corrected_chroma(corrected);
+            }
+        }
         if self.config.extreme(){
             self.history.push_back(History{loc,meta,prepared});
             if self.history.len()>4 {self.history.pop_front();}
@@ -163,6 +193,28 @@ mod tests {
         assert_eq!(p.bands.iter().filter(|b|b.enabled).count(),1);
         assert_eq!(p.bands[1].center_mhz,1.254);
         assert_eq!(p.bands[1].strength,0.99);
+    }
+    #[test]
+    fn custom_motor_edge_corrections_independent_of_crosshatch() {
+        let source=crate::source::SourceDesc{path:"/dev/null".into(),format:crate::source::InputFormat::S16Le,rf_hz:40e6,len_samples:0,flac_header:None,warnings:Vec::new()};
+        let chroma=chroma_adjust::ChromaSettings{enabled:true,horizontal_shift:-2.75,..Default::default()};
+        let luma=deringing::DeringingSettings{enabled:true,..Default::default()};
+        let c=serde_json::to_string(&chroma).unwrap();
+        let y=serde_json::to_string(&luma).unwrap();
+        for profile in ["PAL_VHS","NTSC_VHS"] {
+            for (cs,ys) in [(c.as_str(),""),("",y.as_str()),(c.as_str(),y.as_str())] {
+                let opts=serde_json::json!({"chroma_alignment_settings":cs,"luma_deringing_settings":ys});
+                let spec=crate::spec::Spec::new(&source,profile,Some(&opts.to_string())).unwrap();
+                let cfg=spec.crosshatch.as_ref().unwrap();
+                assert_eq!(cfg.settings.preset,Preset::Off);
+                assert!(!cfg.extreme());
+                assert_eq!(cfg.chroma.active(),!cs.is_empty());
+                assert_eq!(cfg.deringing.active(),!ys.is_empty());
+            }
+        }
+        let opts=serde_json::json!({"chroma_alignment_settings":serde_json::to_string(&chroma_adjust::ChromaSettings::default()).unwrap(),
+            "luma_deringing_settings":serde_json::to_string(&deringing::DeringingSettings::default()).unwrap()});
+        assert!(crate::spec::Spec::new(&source,"PAL_VHS",Some(&opts.to_string())).unwrap().crosshatch.is_none());
     }
     // Independent NumPy/SciPy reference hash retained from the standalone
     // tests/filters.rs, not calculated from this implementation.

@@ -143,6 +143,8 @@ private:
     void resetManualFir();
     void refreshFirControls();
     QWidget *buildCrosshatchPanel();
+    QWidget *buildEdgeCorrectionPanel(bool chroma);
+    void refreshEdgeCorrections();
     void refreshCrosshatchControls();
     void refreshCrosshatchBand();
     void applyCrosshatchControls();
@@ -254,6 +256,16 @@ private:
     QHash<QString,QDoubleSpinBox *> m_crosshatchBandControls;
     QJsonObject m_crosshatchDraft;
     bool m_crosshatchLoading = false;
+    struct EdgeControls {
+        QWidget *box = nullptr;
+        QCheckBox *enabled = nullptr;
+        QHash<QString,QCheckBox *> flags;
+        QHash<QString,QDoubleSpinBox *> numbers;
+        QJsonObject defaults;
+    };
+    EdgeControls m_chromaCorrection, m_lumaCorrection;
+    void refreshEdgeCorrection(EdgeControls &controls, const QString &key);
+    void applyEdgeCorrection(EdgeControls &controls, const QString &key);
     bool m_showTooltips = false;
     QTimer m_manualTimer;
     bool m_comparisonRebase = true;

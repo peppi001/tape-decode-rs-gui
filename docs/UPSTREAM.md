@@ -652,5 +652,7 @@ The GUI's Rust core embeds the DSP, PAL, NTSC and PAL settings source from
 The adapter uses decoded fields in memory and preserves field order, chroma and
 metadata. Changes to the imported kernels are module paths and optional stage
 strength multipliers; factory values retain the original arithmetic. The older
-experimental tape-decode crosshatch plan is not enabled. The standalone noise,
-chroma alignment and deringing features are not included in this port.
+experimental tape-decode crosshatch plan is not enabled. The standalone noise reduction is not included. Chroma alignment and deringing
+are imported from the same commit, with only module paths and CI test names
+adapted. The GUI starts with -2.75 TBC samples as an optional PAL-derived
+alignment setting; the native algorithm's defaults remain unchanged.

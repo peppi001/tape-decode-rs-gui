@@ -882,3 +882,17 @@ stores these GUI options; a tape-decode profile JSON alone does not.
 
 Tooltips remain disabled by default; View > Show pop-up tooltips restores them.
 The optional Help button opens a fixed-height scrollable explanation area.
+
+### Chroma Alignment and Luma Deringing
+
+Both are independent, opt-in post-TBC corrections, also usable when Crosshatch
+is Off. Chroma Alignment uses the existing carrier-phase-preserving fractional
+shift and bounded color edge enhancement. The GUI starts at -2.75 TBC samples
+(the earlier PAL measurement, not a universal correction), zero edge strength
+and 0.6 us radius. Zero horizontal shift allows edge-only correction. Luma
+Deringing uses the standalone factory parameters, including Default, Text
+shadow and Two-sided text presets. All original numerical parameters and mode
+switches are editable. Reset parameters preserves each stage's enable state.
+Crosshatch runs on unshifted chroma, deringing follows its luma output, and
+chroma alignment modifies only C. Both preview and export use the same path.
+Save Preset As stores the settings; tape-decode profile JSON does not.

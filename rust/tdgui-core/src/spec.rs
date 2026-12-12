@@ -97,7 +97,7 @@ impl Spec {
             has_chroma: spec.decodes_chroma() && !request.skip_chroma,
             chroma_phase_continuous: spec.chroma_phase_continuous(),
         };
-        let crosshatch=crate::crosshatch::Config::new(&args.crosshatch_settings,&info)?;
+        let crosshatch=crate::crosshatch::Config::new(&args.crosshatch_settings,&args.chroma_alignment_settings,&args.luma_deringing_settings,&info)?;
         Ok(Self {
             crosshatch,
             args,

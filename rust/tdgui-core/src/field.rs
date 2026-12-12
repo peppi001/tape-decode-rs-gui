@@ -9,6 +9,7 @@ pub struct Field {
     /// written inverted, which depends on the field's `seq_no`).
     chroma_written: Option<Vec<u16>>,
     corrected_luma: Option<Vec<u16>>,
+    corrected_chroma: Option<Vec<u16>>,
 }
 
 impl Field {
@@ -22,6 +23,7 @@ impl Field {
             inner,
             chroma_written,
             corrected_luma: None,
+            corrected_chroma: None,
         }
     }
 
@@ -37,8 +39,10 @@ impl Field {
     }
 
     /// Chroma exactly as the CLI writes it to `_chroma.tbc`.
+    pub(crate) fn set_corrected_chroma(&mut self, chroma:Vec<u16>) {self.corrected_chroma=Some(chroma);}
+
     pub fn chroma(&self) -> Option<&[u16]> {
-        self.chroma_written.as_deref().or_else(|| self.inner.chroma())
+        self.corrected_chroma.as_deref().or_else(|| self.chroma_written.as_deref()).or_else(|| self.inner.chroma())
     }
 
     pub fn info_json(&self) -> String {
