@@ -132,6 +132,9 @@ private:
     // or the "No valid fields" message, takes its place.
     void clearPicture();
     void resetComparison();
+    void startFirOptimization();
+    void editFir();
+    void exportFirProfile();
     void updateComparison();
     void acceptComparison();
     void revertComparison();
@@ -215,6 +218,19 @@ private:
     QPushButton *m_acceptComparison = nullptr;
     QPushButton *m_revertComparison = nullptr;
     QLabel *m_comparisonInfo = nullptr;
+    QPushButton *m_autoFir = nullptr;
+    QLabel *m_firQuality = nullptr;
+    QDoubleSpinBox *m_firDuration = nullptr;
+    td::CancelPtr m_firCancel;
+    struct FirJob {
+        td::SourcePtr source;
+        QString profile;
+        QByteArray options;
+        QByteArray result;
+        QString error;
+        quint64 center = 0;
+    };
+    QFutureWatcher<FirJob> m_firWatcher;
     bool m_comparisonRebase = true;
     bool m_comparisonReverting = false;
     AudioEngine *m_audio = nullptr;

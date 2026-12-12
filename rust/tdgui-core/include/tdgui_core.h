@@ -337,6 +337,10 @@ char *td_profile_defaults_json(const char *profile, char **err_out);
  * ignored). Construction validates everything (≈0.1 s). Free with
  * `td_spec_free`.
  */
+char *td_resolved_profile_json(const char *profile, const char *options, char **err_out);
+char *td_fir_optimize(const struct td_source *source, const char *profile, const char *options,
+                      uint64_t center, double seconds, const struct td_cancel *cancel, char **err_out);
+
 struct td_spec *td_spec_new(const struct td_source *source,
                             const char *profile_name_or_path,
                             const char *options_json,

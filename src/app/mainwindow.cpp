@@ -58,6 +58,14 @@
 #include "export/quickexport.h"
 #include <QInputDialog>
 #include <QDialogButtonBox>
+#include <QDialog>
+#include <QPlainTextEdit>
+#include <QPainter>
+#include <QPixmap>
+#include <QSaveFile>
+#include <QJsonArray>
+#include <algorithm>
+#include <complex>
 #include <QTextBrowser>
 #include <cmath>
 #include <functional>
@@ -238,6 +246,8 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent)
 
 MainWindow::~MainWindow()
 {
+    if (m_firCancel) m_firCancel->trigger();
+    m_firWatcher.waitForFinished();
     m_autoSaveWatcher.waitForFinished(); // it reads the engine's field index
     delete m_jobs; // a top-level window of its own (showJobs)
 }
@@ -299,6 +309,72 @@ void MainWindow::buildUi()
     auto *saveProfile = new QPushButton(tr("Save Preset As..."));
     abLayout->addWidget(saveProfile);
     connect(saveProfile, &QPushButton::clicked, this, [this] { m_presets->savePresetAs(); });
+    m_autoFir = new QPushButton(tr("Auto FIR (alpha.5)"));
+    m_autoFir->setObjectName(QStringLiteral("autoFir"));
+    abLayout->addWidget(m_autoFir);
+    auto *durationRow = new QHBoxLayout;
+    durationRow->addWidget(new QLabel(tr("Analysis duration")));
+    m_firDuration = new QDoubleSpinBox;
+    m_firDuration->setRange(0.25, 2.0);
+    m_firDuration->setDecimals(2);
+    m_firDuration->setSingleStep(0.1);
+    m_firDuration->setValue(0.6);
+    m_firDuration->setSuffix(tr(" s"));
+    durationRow->addWidget(m_firDuration);
+    abLayout->addLayout(durationRow);
+    auto *edit = new QPushButton(tr("Edit FIR / response..."));
+    auto *exportProfile = new QPushButton(tr("Export Profile JSON..."));
+    abLayout->addWidget(edit);
+    abLayout->addWidget(exportProfile);
+    m_firQuality = new QLabel(tr("Quality analysis: not measured"));
+    m_firQuality->setWordWrap(true);
+    m_firQuality->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    abLayout->addWidget(m_firQuality);
+    connect(m_autoFir, &QPushButton::clicked, this, &MainWindow::startFirOptimization);
+    connect(edit, &QPushButton::clicked, this, &MainWindow::editFir);
+    connect(exportProfile, &QPushButton::clicked, this, &MainWindow::exportFirProfile);
+    connect(&m_firWatcher, &QFutureWatcher<FirJob>::finished, this, [this] {
+        const FirJob job = m_firWatcher.result();
+        const bool cancelled = m_firCancel && m_firCancel->isTriggered();
+        m_firCancel.reset();
+        m_autoFir->setText(tr("Auto FIR (alpha.5)"));
+        m_firDuration->setEnabled(true);
+        const QByteArray now = QJsonDocument(m_settings->changedValues(QStringLiteral("decoder"))).toJson(QJsonDocument::Compact);
+        if (cancelled || job.source != m_engine->source() || job.profile != m_open.profile || job.options != now
+            || !m_settingsPanel->profileMakerMode()) {
+            m_firQuality->setText(tr("Analysis cancelled or settings changed. Result discarded."));
+            return;
+        }
+        if (job.result.isEmpty()) {
+            m_firQuality->setText(tr("Auto FIR failed: %1").arg(job.error));
+            return;
+        }
+        const QJsonObject result = QJsonDocument::fromJson(job.result).object();
+        QString summary = result.value(QStringLiteral("summary")).toString();
+        const auto a = result.value(QStringLiteral("before")).toObject();
+        const auto b = result.value(QStringLiteral("after")).toObject();
+        const auto detail = result.value(QStringLiteral("detail")).toObject();
+        auto metric = [&](const QString &key, const QString &name) {
+            if (a.contains(key) && b.contains(key))
+                summary += QStringLiteral("\n%1: %2 → %3").arg(name).arg(a.value(key).toDouble(),0,'f',3).arg(b.value(key).toDouble(),0,'f',3);
+        };
+        metric(QStringLiteral("pre_rms_pct"), tr("Pre-ringing RMS (%)"));
+        metric(QStringLiteral("post_rms_pct"), tr("Post-ringing RMS (%)"));
+        metric(QStringLiteral("plateau_noise_ire"), tr("Plateau noise estimate (IRE)"));
+        if (!detail.isEmpty())
+            summary += tr("\nCoherent detail ≥ %1%; local ≥ %2%; median edge slope ≥ %3%")
+                .arg(detail.value(QStringLiteral("coherent_detail_pct")).toDouble(),0,'f',1)
+                .arg(detail.value(QStringLiteral("local_detail_pct")).toDouble(),0,'f',1)
+                .arg(detail.value(QStringLiteral("median_edge_pct")).toDouble(),0,'f',1);
+        m_firQuality->setText(summary);
+        if (result.value(QStringLiteral("changed")).toBool()) {
+            // Single edits deliberately preserve A; do not use bulk preset loading.
+            m_settings->setValue(QStringLiteral("video_custom_luma_filters"), result.value(QStringLiteral("video_custom_luma_filters")));
+            m_settings->setValue(QStringLiteral("luma_fir_eq"), result.value(QStringLiteral("luma_fir_eq")));
+            m_respecTimer.stop();
+            rebuildSpec();
+        }
+    });
     m_settingsPanel->setProfileMakerActions(abActions);
     connect(m_acceptComparison, &QPushButton::clicked, this, &MainWindow::acceptComparison);
     connect(m_revertComparison, &QPushButton::clicked, this, &MainWindow::revertComparison);
@@ -2281,6 +2357,160 @@ void MainWindow::clearPicture()
     updateScopes();
 }
 
+void MainWindow::startFirOptimization()
+{
+    if (m_firCancel) {
+        m_firCancel->trigger();
+        m_autoFir->setText(tr("Cancelling..."));
+        return;
+    }
+    if (!m_engine->source() || !m_engine->spec()) {
+        m_firQuality->setText(tr("Open an RF capture first."));
+        return;
+    }
+    m_playback->stop();
+    FirJob job;
+    job.source = m_engine->source();
+    job.profile = m_open.profile;
+    job.options = QJsonDocument(m_settings->changedValues(QStringLiteral("decoder"))).toJson(QJsonDocument::Compact);
+    job.center = m_timeline->playhead();
+    const double seconds = m_firDuration->value();
+    m_firCancel = std::make_shared<td::Cancel>();
+    const auto cancel = m_firCancel;
+    m_firQuality->setText(tr("Analyzing native decoded fields (up to 65 trials)..."));
+    m_autoFir->setText(tr("Cancel Auto FIR"));
+    m_firDuration->setEnabled(false);
+    m_firWatcher.setFuture(QtConcurrent::run([job, seconds, cancel]() mutable {
+        job.result = td::optimizeFir(job.source, job.profile, job.options, job.center, seconds, cancel, &job.error);
+        return job;
+    }));
+}
+
+void MainWindow::editFir()
+{
+    const QString key = QStringLiteral("video_custom_luma_filters");
+    QString current = m_settings->value(key).toString();
+    if (current.isEmpty()) current = m_settings->profileDefault(key).toString();
+    if (current.isEmpty()) current = QStringLiteral("[]");
+    QDialog dialog(this);
+    dialog.setWindowTitle(tr("FIR coefficients and response"));
+    dialog.resize(760, 650);
+    auto *layout = new QVBoxLayout(&dialog);
+    auto *hint = new QLabel(tr("Edit the JSON filter list. Create a unity FIR to start; preserve other filters. Frequency and phase describe the FIR alone, not the complete decoder."));
+    hint->setWordWrap(true);
+    layout->addWidget(hint);
+    auto *editor = new QPlainTextEdit;
+    const auto parsed = QJsonDocument::fromJson(current.toUtf8());
+    editor->setPlainText(parsed.isArray() ? QString::fromUtf8(parsed.toJson(QJsonDocument::Indented)) : current);
+    layout->addWidget(editor, 1);
+    auto *unity = new QPushButton(tr("Create unity FIR"));
+    layout->addWidget(unity);
+    auto *graph = new QLabel;
+    graph->setAlignment(Qt::AlignCenter);
+    layout->addWidget(graph);
+    auto *summary = new QLabel;
+    summary->setWordWrap(true);
+    layout->addWidget(summary);
+    auto refresh = [=] {
+        const auto doc = QJsonDocument::fromJson(editor->toPlainText().toUtf8());
+        QJsonObject fir;
+        for (const auto &v : doc.array()) {
+            const auto o=v.toObject();
+            if (o.value(QStringLiteral("kind")).toString()==QStringLiteral("Fir") || o.value(QStringLiteral("type")).toString()==QStringLiteral("fir")) { fir=o; break; }
+        }
+        const auto taps=fir.value(QStringLiteral("taps")).toArray();
+        const double rate=fir.value(QStringLiteral("sample_rate_hz")).toDouble();
+        const int anchor=fir.value(QStringLiteral("anchor")).toInt(-1);
+        if (taps.isEmpty() || taps.size()>129 || anchor<0 || anchor>=taps.size() || rate<=0) {
+            graph->clear(); summary->setText(tr("No valid FIR to plot.")); return;
+        }
+        QImage canvas(680, 300, QImage::Format_RGB32);
+        canvas.fill(QColor(30,30,30));
+        QPainter p(&canvas); p.setRenderHint(QPainter::Antialiasing);
+        const double pi=std::acos(-1.0);
+        double dc=0, peak=1e-9;
+        for (const auto &v:taps) {dc+=v.toDouble();peak=std::max(peak,std::abs(v.toDouble()));}
+        for (int band=0;band<3;++band) {
+            const QRectF box(50,band*100+16,615,70);
+            p.setPen(QColor(100,100,100));p.drawRect(box);
+            p.setPen(Qt::white);
+            p.drawText(5,band*100+12,band==0?tr("Magnitude (dB)"):band==1?tr("Phase (deg)"):tr("Impulse response"));
+            p.drawText(QRectF(50,band*100+86,615,14),Qt::AlignRight,
+                band==2?tr("Tap %1").arg(taps.size()-1):tr("%1 MHz").arg(rate/2e6,0,'f',3));
+            p.setPen(QPen(QColor(80,190,255),1.5));
+            QPointF previous;
+            const int count=band==2?int(taps.size()):320;
+            for (int i=0;i<count;++i) {
+                const double x=double(i)/std::max(1,count-1);
+                double y;
+                if (band==2) y=0.5-0.45*taps[i].toDouble()/peak;
+                else {
+                    std::complex<double> h(0,0);
+                    for (int j=0;j<taps.size();++j) h+=taps[j].toDouble()*std::polar(1.0,-pi*x*(j-anchor));
+                    y=band==0?(12.0-std::clamp(20.0*std::log10(std::max(1e-9,std::abs(h))),-48.0,12.0))/60.0:
+                        0.5-std::arg(h)/(2*pi);
+                }
+                QPointF point(box.left()+box.width()*x,box.top()+box.height()*y);
+                if (band==2) p.drawLine(QPointF(point.x(),box.center().y()),point);
+                else if (i) p.drawLine(previous,point);
+                previous=point;
+            }
+        }
+        p.end();
+        graph->setPixmap(QPixmap::fromImage(canvas));
+        summary->setText(tr("%1 taps | reference %2 MHz | anchor %3 | DC gain %4").arg(taps.size()).arg(rate/1e6,0,'f',6).arg(anchor).arg(dc,0,'f',6));
+    };
+    connect(editor,&QPlainTextEdit::textChanged,&dialog,refresh);
+    connect(unity,&QPushButton::clicked,&dialog,[=] {
+        auto doc=QJsonDocument::fromJson(editor->toPlainText().toUtf8());
+        if (!doc.isArray()) { summary->setText(tr("Fix invalid JSON first.")); return; }
+        QJsonArray list;
+        for (const auto &v:doc.array()) {
+            const auto o=v.toObject();
+            if (o.value(QStringLiteral("kind")).toString()!=QStringLiteral("Fir") && o.value(QStringLiteral("type")).toString()!=QStringLiteral("fir")) list.append(v);
+        }
+        list.append(QJsonObject{{QStringLiteral("kind"),QStringLiteral("Fir")},{QStringLiteral("sample_rate_hz"),m_open.rfHz},
+            {QStringLiteral("anchor"),0},{QStringLiteral("taps"),QJsonArray{1.0}}});
+        editor->setPlainText(QString::fromUtf8(QJsonDocument(list).toJson(QJsonDocument::Indented)));
+    });
+    auto *buttons=new QDialogButtonBox(QDialogButtonBox::Ok|QDialogButtonBox::Cancel);
+    layout->addWidget(buttons);
+    connect(buttons,&QDialogButtonBox::rejected,&dialog,&QDialog::reject);
+    connect(buttons,&QDialogButtonBox::accepted,&dialog,[&] {
+        QJsonParseError err;
+        auto doc=QJsonDocument::fromJson(editor->toPlainText().toUtf8(),&err);
+        if (!doc.isArray()) { summary->setText(tr("Expected a JSON array: %1").arg(err.errorString()));return; }
+        const QString value=QString::fromUtf8(doc.toJson(QJsonDocument::Compact));
+        auto options=m_settings->changedValues(QStringLiteral("decoder"));
+        options.insert(key,value);
+        options.insert(QStringLiteral("luma_fir_eq"),true);
+        QString error;
+        if (m_engine->source() && !td::Spec::create(m_engine->source(),m_open.profile,QJsonDocument(options).toJson(QJsonDocument::Compact),&error)) {
+            summary->setText(error);return;
+        }
+        m_settings->setValue(key,value);
+        m_settings->setValue(QStringLiteral("luma_fir_eq"),true);
+        dialog.accept();
+    });
+    refresh();
+    dialog.exec();
+}
+
+void MainWindow::exportFirProfile()
+{
+    QString error;
+    const auto options=QJsonDocument(m_settings->changedValues(QStringLiteral("decoder"))).toJson(QJsonDocument::Compact);
+    const QByteArray data=td::resolvedProfileJson(m_open.profile,options,&error);
+    if (data.isEmpty()) { QMessageBox::warning(this,tr("Export Profile"),error);return; }
+    const QString file=QFileDialog::getSaveFileName(this,tr("Export Profile JSON"),QString(),tr("Tape profiles (*.json)"));
+    if (file.isEmpty()) return;
+    QSaveFile out(file);
+    if (!out.open(QIODevice::WriteOnly) || out.write(data)!=data.size() || !out.commit()) {
+        QMessageBox::warning(this,tr("Export Profile"),out.errorString());return;
+    }
+    QMessageBox::information(this,tr("Export Profile"),tr("Profile saved. For CLI decoding, use --profile-file and enable --luma-fir-eq and --legacy-chroma-agc as appropriate. Other CLI options are not stored in the profile; save a GUI preset for the complete settings."));
+}
+
 void MainWindow::clearBeforeCache()
 {
     m_beforeFrame.reset();
@@ -2294,6 +2524,7 @@ void MainWindow::clearBeforeCache()
 
 void MainWindow::resetComparison()
 {
+    if (m_firCancel) m_firCancel->trigger();
     m_comparisonRebase = true;
     m_beforeSpec.reset();
     m_beforeSource.reset();
@@ -2375,7 +2606,7 @@ void MainWindow::updateComparison()
         return;
     }
     const double rfHz = m_beforeSource->rfHz();
-    if (VideoView::framesMatch(m_beforeFrame, m_frame, rfHz) && m_beforeImage.size() == m_image.size()) {
+    if ((m_beforeFrame == m_frame || VideoView::framesMatch(m_beforeFrame, m_frame, rfHz)) && m_beforeImage.size() == m_image.size()) {
         m_view->setComparisonFrame(m_beforeFrame, m_beforeImage, rfHz);
         updateComparisonControls();
         return;
@@ -2394,16 +2625,20 @@ void MainWindow::updateComparison()
     }
     if (!VideoView::framesMatch(m_beforeRequestedFor, m_frame, rfHz) && m_beforeRequestedFor != m_frame) {
         m_beforeRequestedFor = m_frame;
-        // Seek inside the frame so rounding of sync positions cannot choose its predecessor.
-        m_beforeEngine->seek(m_frame->begin + (m_frame->end - m_frame->begin) / 2);
+        // Seek inside the first field so a shifted field boundary cannot choose its successor.
+        m_beforeEngine->seek(m_frame->begin + (m_frame->end - m_frame->begin) / 4);
     } else if (!m_beforeEngine->seekPending() && m_beforeFrame) {
         m_view->setComparisonStatus(tr("A/B: no matching before frame"));
+        updateComparisonControls();
+        m_comparisonInfo->setText(tr("A/B: fields do not align; try another position."));
+        return;
     }
     updateComparisonControls();
 }
 
 void MainWindow::acceptComparison()
 {
+    if (m_firCancel) m_firCancel->trigger();
     if (!comparisonChanged() || !comparisonCandidateReady() || !m_view->hasComparisonFrame())
         return;
     clearBeforeCache();
@@ -2415,6 +2650,7 @@ void MainWindow::acceptComparison()
 
 void MainWindow::revertComparison()
 {
+    if (m_firCancel) m_firCancel->trigger();
     if (!comparisonChanged())
         return;
     const QJsonObject accepted = QJsonDocument::fromJson(m_beforeSpec->optionsJson()).object();
@@ -2473,6 +2709,7 @@ void MainWindow::updateScopes()
 
 void MainWindow::onSettingChanged(const QString &key, const QString &consumer)
 {
+    if (m_firCancel && consumer == QLatin1String("decoder")) m_firCancel->trigger();
     if (m_settingsPanel->profileMakerMode() && consumer == QLatin1String("decoder")) {
         if (!m_comparisonReverting && (m_restoring || m_settings->isApplyingMany()
             || !SettingsPanel::isProfileMakerKey(key))) {

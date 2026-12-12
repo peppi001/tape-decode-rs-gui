@@ -19,6 +19,7 @@ pub mod export;
 pub mod ffi;
 pub mod field;
 pub mod flacmeta;
+pub mod fir_optimizer;
 pub mod hifi;
 pub mod largeread;
 pub mod options;

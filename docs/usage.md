@@ -848,3 +848,16 @@ Drag the vertical line in the existing preview to compare. For playback, B
 plays normally; pause or step to compare at the current position. If the RF
 field positions/parities do not match, no split is shown. Screenshots and
 exports still use B. Auto FIR optimization is not integrated in this change.
+
+### Auto FIR (alpha.5)
+
+Select a representative section with distinct edges and textures. Auto FIR uses native
+Rust decode sessions for a bounded window around the playhead, preserving the current
+AGC and other options. The original alpha.5 search and hard detail/edge gates (with non-empty validation fields required) run on
+actual decoded luma, with no external decoder or temporary TBC files. A cancelled or
+rejected search does not change settings. Successful optimization updates B only.
+The quality panel reports edge-score improvements, coherent-detail and edge retention,
+pre/post-edge residual RMS and an estimate of noise on edge plateaus. These are local
+measurements, not proof of overall tape quality. Edit FIR / response shows the FIR's
+frequency response, wrapped phase and impulse response. Export Profile JSON saves the
+flattened tape profile; Save Preset As retains all GUI options. CLI switches are separate.

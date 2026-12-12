@@ -231,6 +231,26 @@ QString Source::warnings() const
     return takeString(td_source_warnings(m_handle));
 }
 
+QByteArray resolvedProfileJson(const QString &profile, const QByteArray &options, QString *error)
+{
+    char *err = nullptr;
+    auto out = takeBytes(td_resolved_profile_json(profile.toUtf8().constData(), options.constData(), &err));
+    const QString message = takeString(err);
+    if (error) *error = message;
+    return out;
+}
+
+QByteArray optimizeFir(const SourcePtr &source, const QString &profile, const QByteArray &options,
+                       quint64 center, double seconds, const CancelPtr &cancel, QString *error)
+{
+    char *err = nullptr;
+    auto out = takeBytes(td_fir_optimize(source->handle(), profile.toUtf8().constData(), options.constData(),
+                                         center, seconds, cancel ? cancel->handle() : nullptr, &err));
+    const QString message = takeString(err);
+    if (error) *error = message;
+    return out;
+}
+
 // --- Spec ---
 
 std::shared_ptr<Spec> Spec::create(const SourcePtr &source, const QString &profile, const QByteArray &optionsJson,

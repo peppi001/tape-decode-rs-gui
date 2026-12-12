@@ -542,6 +542,28 @@ pub unsafe extern "C" fn td_spec_new(
     })
 }
 
+/// Return the flattened tape profile, including decoder tuning overrides.
+#[no_mangle]
+pub unsafe extern "C" fn td_resolved_profile_json(profile: *const c_char, options: *const c_char, err_out: *mut *mut c_char) -> *mut c_char {
+    guard(err_out, std::ptr::null_mut(), || {
+        let p = crate::fir_optimizer::resolved_profile(str_arg(profile, "profile")?, str_arg(options, "options")?)?;
+        Ok(string_out(serde_json::to_string_pretty(&p)?))
+    })
+}
+
+/// Search native decoded fields using the alpha.5 quality gates. Caller owns the returned JSON.
+#[no_mangle]
+pub unsafe extern "C" fn td_fir_optimize(source: *const td_source, profile: *const c_char, options: *const c_char,
+    center: u64, seconds: f64, cancel: *const td_cancel, err_out: *mut *mut c_char) -> *mut c_char {
+    guard(err_out, std::ptr::null_mut(), || {
+        let source = handle(source, "source")?;
+        let local = AtomicBool::new(false);
+        let result = crate::fir_optimizer::optimize(&source.0, str_arg(profile, "profile")?, str_arg(options, "options")?,
+            center, seconds, cancel_flag(cancel).unwrap_or(&local))?;
+        Ok(string_out(result.to_string()))
+    })
+}
+
 /// Release a spec. Sessions and exports opened with it must be freed first.
 #[no_mangle]
 pub unsafe extern "C" fn td_spec_free(spec: *mut td_spec) {

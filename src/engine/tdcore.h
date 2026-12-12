@@ -122,6 +122,10 @@ private:
 };
 using SpecPtr = std::shared_ptr<Spec>;
 
+QByteArray resolvedProfileJson(const QString &profile, const QByteArray &options, QString *error);
+QByteArray optimizeFir(const SourcePtr &source, const QString &profile, const QByteArray &options,
+                       quint64 center, double seconds, const CancelPtr &cancel, QString *error);
+
 // An input tap (td_tap_*): one strictly sequential reader of a source,
 // started at a sample, that reads forward into memory (up to the horizon or
 // what its sessions ask for, at most budgetBytes buffered) and is shared by
