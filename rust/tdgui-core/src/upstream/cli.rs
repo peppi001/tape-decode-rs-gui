@@ -183,6 +183,8 @@ pub fn build_request(cli: &DecodeArgs, profile: DecodeProfile, inputfreq: f64) -
         rf_disable_phase_correction: cli.disable_phase_correction,
         rf_secam_carrier_servo: cli.secam_servo_passes >= 1,
         secam_lo_trim: cli.secam_lo_trim,
+        // LOCAL: fork-specific AGC remains opt-in.
+        legacy_chroma_agc: cli.legacy_chroma_agc,
         cti_mix: cli.cti_mix,
         cti_width: cli.cti_width,
 
@@ -216,6 +218,7 @@ pub fn wants_secam_calibration(cli: &DecodeArgs, request: &DecodeRequest, spec: 
 pub fn run_secam_calibration(
     mut request: DecodeRequest,
     mut spec: Arc<DecoderSpec>,
+    enable_fir: bool, // LOCAL: retain the selected FIR mode after calibration
     mut reader: &mut DecodeReader,
     start_offset: u64,
     cancel: Option<&AtomicBool>, // LOCAL: cancel hook
@@ -232,7 +235,7 @@ pub fn run_secam_calibration(
         };
         let trim = calibrate_secam_lo_trim(
             &mut reader,
-            Arc::new(DecoderSpec::new(&calibration)?),
+            Arc::new(DecoderSpec::new_with_luma_fir_eq(&calibration, enable_fir)?),
             start_offset,
             SECAM_CALIBRATION_FIELDS,
             cancel, // LOCAL: cancel hook
@@ -244,7 +247,7 @@ pub fn run_secam_calibration(
                     "SECAM servo two-pass: converged LO trim {trim:.0} Hz, starting decode"
                 );
                 request.secam_lo_trim = Some(trim);
-                spec = Arc::new(DecoderSpec::new(&request)?);
+                spec = Arc::new(DecoderSpec::new_with_luma_fir_eq(&request, enable_fir)?);
             }
             None => tracing::warn!(
                 "SECAM servo two-pass: no usable carrier measurements, starting decode without a seeded trim"

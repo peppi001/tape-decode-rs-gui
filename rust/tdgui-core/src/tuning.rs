@@ -350,6 +350,7 @@ fn parse_rotation(text: &str) -> Result<Value> {
 /// (`{"type": "analog", "zeros_tau": [...], "poles_tau": [...]}`,
 /// `{"type": "highshelf" | "lowshelf", "gain", "midfreq", "q"}`) or in
 /// tape-decode's profile form (`"kind": "Analog" | "Shelf"`, `"shelf_kind"`).
+/// The fork also accepts `{"kind":"Fir","sample_rate_hz":...,"anchor":...,"taps":[...]}`.
 pub fn parse_luma_filters(text: &str) -> Result<Vec<VideoLumaFilter>> {
     let value: Value = serde_json::from_str(text).context("custom luma filters: invalid JSON")?;
     let Value::Array(items) = value else {
@@ -385,7 +386,7 @@ fn parse_luma_filter(item: &Value) -> Result<VideoLumaFilter> {
             }
         }
         (_, Some(Value::String(k))) => k.to_ascii_lowercase(),
-        _ => bail!("missing `type` (analog, highshelf or lowshelf)"),
+        _ => bail!("missing `type` (analog, highshelf, lowshelf or fir)"),
     };
     let shelf = |shelf_kind| -> Result<VideoLumaFilter> {
         Ok(VideoLumaFilter::Shelf { shelf_kind, gain: num("gain")?, midfreq: num("midfreq")?, q: num("q")? })
@@ -394,7 +395,12 @@ fn parse_luma_filter(item: &Value) -> Result<VideoLumaFilter> {
         "analog" => Ok(VideoLumaFilter::Analog { zeros_tau: taus("zeros_tau")?, poles_tau: taus("poles_tau")? }),
         "highshelf" => shelf(ShelfKind::High),
         "lowshelf" => shelf(ShelfKind::Low),
-        other => bail!("unknown filter type `{other}` (expected analog, highshelf or lowshelf)"),
+        "fir" => {
+            let anchor = obj.get("anchor").and_then(Value::as_u64)
+                .and_then(|v| usize::try_from(v).ok()).context("FIR anchor must be a non-negative integer")?;
+            Ok(VideoLumaFilter::Fir { sample_rate_hz: num("sample_rate_hz")?, anchor, taps: taus("taps")? })
+        }
+        other => bail!("unknown filter type `{other}` (expected analog, highshelf, lowshelf or fir)"),
     }
 }
 
@@ -406,6 +412,9 @@ pub fn luma_filters_text(filters: &[VideoLumaFilter]) -> String {
             VideoLumaFilter::Analog { zeros_tau, poles_tau } => {
                 json!({"type": "analog", "zeros_tau": zeros_tau, "poles_tau": poles_tau})
             }
+            VideoLumaFilter::Fir { sample_rate_hz, anchor, taps } => json!({
+                "type": "fir", "sample_rate_hz": sample_rate_hz, "anchor": anchor, "taps": taps,
+            }),
             VideoLumaFilter::Shelf { shelf_kind, gain, midfreq, q } => json!({
                 "type": match shelf_kind { ShelfKind::High => "highshelf", ShelfKind::Low => "lowshelf" },
                 "gain": gain, "midfreq": midfreq, "q": q,
@@ -424,6 +433,9 @@ fn luma_filters_profile_json(filters: &[VideoLumaFilter]) -> Value {
                 VideoLumaFilter::Analog { zeros_tau, poles_tau } => {
                     json!({"kind": "Analog", "zeros_tau": zeros_tau, "poles_tau": poles_tau})
                 }
+                VideoLumaFilter::Fir { sample_rate_hz, anchor, taps } => json!({
+                    "kind": "Fir", "sample_rate_hz": sample_rate_hz, "anchor": anchor, "taps": taps,
+                }),
                 VideoLumaFilter::Shelf { shelf_kind, gain, midfreq, q } => json!({
                     "kind": "Shelf",
                     "shelf_kind": match shelf_kind { ShelfKind::High => "High", ShelfKind::Low => "Low" },
@@ -564,6 +576,23 @@ mod tests {
             assert!(DecodeArgs::from_json(Some(bad)).is_err(), "{bad}");
         }
         assert!(options(r#"{"chroma_rotation": "", "deemph_q": null}"#).is_empty());
+    }
+
+    #[test]
+    fn custom_motor_fir_round_trip() {
+        let input = r#"[{"kind":"Fir","sample_rate_hz":17897727.3,"anchor":1,"taps":[-0.1,1.0,0.1]}]"#;
+        let filters = parse_luma_filters(input).unwrap();
+        let text = luma_filters_text(&filters);
+        let roundtrip = parse_luma_filters(&text).unwrap();
+        match &roundtrip[0] {
+            VideoLumaFilter::Fir { sample_rate_hz, anchor, taps } => {
+                assert_eq!(*sample_rate_hz, 17897727.3);
+                assert_eq!(*anchor, 1);
+                assert_eq!(taps.as_slice(), &[-0.1, 1.0, 0.1]);
+            }
+            _ => panic!("FIR filter lost during round trip"),
+        }
+        assert_eq!(luma_filters_profile_json(&roundtrip), serde_json::from_str::<Value>(input).unwrap());
     }
 
     #[test]

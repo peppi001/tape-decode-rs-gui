@@ -30,6 +30,9 @@ pub struct DecodeArgs {
     pub frequency: Option<f64>,
     pub skip_chroma: bool,
 
+    /// Explicit opt-in to the fork's profile FIR equalizer.
+    pub luma_fir_eq: bool,
+    pub legacy_chroma_agc: bool,
     pub chroma_trap: bool,
     pub sharpness: u32,
     pub notch: Option<f64>,
@@ -84,6 +87,8 @@ impl Default for DecodeArgs {
             input_format: CliSampleFormat::U8,
             frequency: None,
             skip_chroma: false,
+            luma_fir_eq: false,
+            legacy_chroma_agc: false,
             chroma_trap: false,
             sharpness: 0,
             notch: None,

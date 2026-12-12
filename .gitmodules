@@ -1,6 +1,6 @@
 [submodule "third_party/tape-decode-rs"]
 	path = third_party/tape-decode-rs
-	url = https://github.com/namazso/tape-decode-rs
+	url = https://github.com/peppi001/tape-decode-rs
 [submodule "third_party/tbc-tools"]
 	path = third_party/tbc-tools
 	url = https://github.com/harrypm/tbc-tools

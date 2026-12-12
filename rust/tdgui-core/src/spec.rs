@@ -78,7 +78,7 @@ impl Spec {
         let profile = crate::tuning::apply(&args.tuning, &mut profile_json)
             .with_context(|| format!("failed to load profile {profile}"))?;
         let request = build_request(&args, profile, source.rf_mhz());
-        let spec = Arc::new(DecoderSpec::new(&request).context("invalid decoder settings")?);
+        let spec = Arc::new(DecoderSpec::new_with_luma_fir_eq(&request, args.luma_fir_eq).context("invalid decoder settings")?);
         let needs_secam_calibration = wants_secam_calibration(&args, &request, &spec);
         let sys = &request.decode_profile.sys_params;
         let info = VideoInfo {
@@ -123,6 +123,7 @@ impl Spec {
         let (_, spec) = run_secam_calibration(
             self.request.clone(),
             Arc::clone(&self.spec),
+            self.args.luma_fir_eq,
             &mut reader,
             start_offset,
             cancel,
@@ -195,6 +196,24 @@ mod tests {
             assert!(m.field_width > 0 && m.field_height > 0, "{name}");
             assert!(m.black_16b_ire < m.white_16b_ire, "{name}");
         }
+    }
+
+    #[test]
+    fn custom_motor_fir_requires_opt_in() {
+        let source = dummy_source(40e6);
+        let reference = Spec::new(&source, "PAL_VHS", None).unwrap();
+        assert!(!reference.args.luma_fir_eq);
+        assert!(!reference.request.legacy_chroma_agc);
+        let filter = r#"[{"kind":"Fir","sample_rate_hz":17897727.3,"anchor":1,"taps":[-0.1,1.0,0.1]}]"#;
+        let options = serde_json::json!({"luma_fir_eq": true, "legacy_chroma_agc": true,
+                                        "video_custom_luma_filters": filter}).to_string();
+        let modified = Spec::new(&source, "PAL_VHS", Some(&options)).unwrap();
+        assert!(modified.args.luma_fir_eq && modified.request.legacy_chroma_agc);
+        let bad_filter = r#"[{"kind":"Fir","sample_rate_hz":17897727.3,"anchor":9,"taps":[1.0]}]"#;
+        let disabled = serde_json::json!({"video_custom_luma_filters": bad_filter}).to_string();
+        let enabled = serde_json::json!({"video_custom_luma_filters": bad_filter, "luma_fir_eq": true}).to_string();
+        assert!(Spec::new(&source, "PAL_VHS", Some(&disabled)).is_ok());
+        assert!(Spec::new(&source, "PAL_VHS", Some(&enabled)).is_err());
     }
 
     #[test]

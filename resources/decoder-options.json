@@ -1,5 +1,27 @@
 [
   {
+    "key": "luma_fir_eq",
+    "label": "FIR luma equalizer",
+    "cli_flag": "--luma-fir-eq",
+    "type": "bool",
+    "default": false,
+    "nullable": false,
+    "help": "Enable the recording-specific FIR filters stored in the tape profile. Disabled preserves the original decoder path.",
+    "group": "profile_luma",
+    "consumer": "decoder"
+  },
+  {
+    "key": "legacy_chroma_agc",
+    "label": "Legacy chroma AGC",
+    "cli_flag": "--legacy-chroma-agc",
+    "type": "bool",
+    "default": false,
+    "nullable": false,
+    "help": "Use the fork's optional legacy per-line burst RMS chroma AGC.",
+    "group": "chroma_decode",
+    "consumer": "decoder"
+  },
+  {
     "key": "input_format",
     "label": "Sample format",
     "cli_flag": "--input-format",
@@ -462,7 +484,7 @@
     "type": "string",
     "default": null,
     "nullable": true,
-    "help": "Extra filters on the demodulated luma, as a JSON array (vhs-decode form): {\"type\": \"analog\", \"zeros_tau\": [...], \"poles_tau\": [...]} with time constants in seconds, or {\"type\": \"highshelf\"|\"lowshelf\", \"gain\": dB, \"midfreq\": Hz, \"q\": Q}. [] = none; empty = the tape profile's. Auto = the tape profile's value. No tape-decode flag: on the command line, set it in a --profile-file.",
+    "help": "Extra filters on the demodulated luma, as a JSON array (vhs-decode form): {\"type\": \"analog\", \"zeros_tau\": [...], \"poles_tau\": [...]} with time constants in seconds, or {\"type\": \"highshelf\"|\"lowshelf\", \"gain\": dB, \"midfreq\": Hz, \"q\": Q}. FIR: {\"kind\": \"Fir\", \"sample_rate_hz\": Hz, \"anchor\": integer, \"taps\": [...]}; requires FIR luma equalizer to be enabled. [] = none; empty = the tape profile's. Auto = the tape profile's value. No tape-decode flag: on the command line, set it in a --profile-file.",
     "group": "profile_luma",
     "consumer": "decoder",
     "profile_param": true

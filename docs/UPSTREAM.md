@@ -14,7 +14,7 @@ keep the headings. vhs-decode (hifi-decode) is §7.
 
 | Submodule | Path | Pinned commit | Notes |
 |---|---|---|---|
-| tape-decode-rs | `third_party/tape-decode-rs` | `a2206f011e35135526e9cb42c01570e5eb7ed42c` ("profiles: build the VHS family from system and speed bases") | Library crate `tape-decode` used unmodified as a path dependency of `rust/tdgui-core`. |
+| tape-decode-rs | `third_party/tape-decode-rs` | `4a67b9d88be1d35e79e5a6d13d376adeb1b81850` (peppi001 fork, Profile Maker alpha.5) | Fork library crate linked directly into `rust/tdgui-core`; based on `a2206f011e35135526e9cb42c01570e5eb7ed42c`. FIR and legacy AGC opt-in; crosshatch remains disabled. |
 | tbc-tools | `third_party/tbc-tools` | `e57936d6615164864c6bd1560e86dce081b28b6b` | Built from our own CMake lists (D4). |
 | vhs-decode | `third_party/vhs-decode` | `a80106300e175387124634e21e833aa4e57c0738` (nightly-2026-11-17) | Reference only (`update = none`, not built or checked out by default): hifi-decode, ported to Rust in `rust/tdgui-hifi` (§7). |
 
@@ -22,6 +22,14 @@ keep the headings. vhs-decode (hifi-decode) is §7.
 `third_party/tape-decode-rs/Cargo.lock` (realfft, rustfft, sci-rs, symphonia…),
 so our decode is bit-identical to the upstream CLI built with the same
 `-C target-cpu`. Re-sync it on every bump (step 4 below).
+
+The fork is pinned by gitlink, not a moving branch or an external executable. Its
+library is statically linked into the GUI. `luma_fir_eq` and `legacy_chroma_agc`
+are disabled by default; the FIR JSON survives profile round trips and the
+selected FIR mode is retained during preview/export SECAM calibration. The
+standalone alpha.5 optimizer UI is not yet integrated; the separate experimental
+crosshatch algorithm is not enabled. The original CLI provenance headers remain
+pinned to the actual base revision from which those local copies were derived.
 
 ## 2. Copied and patched files
 
@@ -58,7 +66,7 @@ provenance header (with `//` comments) and are listed as `patched` in
 
 ## 3. Upstream API surfaces we depend on
 
-### 3.1 tape-decode (library crate, unmodified)
+### 3.1 tape-decode (pinned fork library crate)
 
 - `Decoder::new(Arc<DecoderSpec>, start_sample)`, `Decoder::decode(window, window_start, final_chunk) -> (consumed, Vec<WriteableField>)`, `Decoder::metadata()`, `Decoder::secam_lo_trim()`; an empty-window `decode` reports the first sample needed without side effects.
 - `DecoderSpec::new(&DecodeRequest)`, `readlen()`, `samples_per_field()`, `decodes_chroma()`, `chroma_phase_continuous()`.

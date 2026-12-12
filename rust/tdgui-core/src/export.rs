@@ -83,7 +83,7 @@ impl Export {
         let position = Arc::new(AtomicU64::new(params.in_sample));
         let source = source.clone();
         let request_spec = Arc::clone(&spec.spec);
-        let calibration = spec.needs_secam_calibration.then(|| spec.request.clone());
+        let calibration = spec.needs_secam_calibration.then(|| (spec.request.clone(), spec.args.luma_fir_eq));
         let thread_stop = Arc::clone(&stop);
         let thread_position = Arc::clone(&position);
         let handle = std::thread::Builder::new()
@@ -190,18 +190,19 @@ fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
 fn run_export(
     source: &SourceDesc,
     spec: Arc<tape_decode::DecoderSpec>,
-    calibration: Option<tape_decode::DecodeRequest>,
+    calibration: Option<(tape_decode::DecodeRequest, bool)>,
     params: ExportParams,
     mut sink: ChannelSink,
     stop: &AtomicBool,
 ) -> Result<()> {
     // SECAM two-pass: calibrate at the export start, like the CLI at --offset.
     let spec = match calibration {
-        Some(request) => {
+        Some((request, enable_fir)) => {
             let mut reader = source.open_reader()?;
             let (_, spec) = crate::cli::run_secam_calibration(
                 request,
                 spec,
+                enable_fir,
                 &mut reader,
                 params.in_sample,
                 Some(stop),
