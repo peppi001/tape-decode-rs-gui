@@ -105,6 +105,19 @@ mod tests {
         assert!(perturb(&base,40.0,0.25,0.5,0.0).unwrap().is_none());
     }
     #[test]
+    fn custom_motor_preferred_manual_fir() {
+        let base=json!({"decoder_params":{"video_custom_luma_filters":null}});
+        let p=perturb(&base,40.0,0.25,-0.10,0.10).unwrap().unwrap();
+        let f=&p["decoder_params"]["video_custom_luma_filters"][0];
+        let taps=f["taps"].as_array().unwrap();
+        assert_eq!(f["anchor"],10);
+        assert_eq!(taps.len(),21);
+        assert!((taps[0].as_f64().unwrap()+0.20).abs()<1e-12);
+        assert!((taps[10].as_f64().unwrap()-1.20).abs()<1e-12);
+        assert!(taps[20].as_f64().unwrap().abs()<1e-12);
+        assert!((taps.iter().map(|t|t.as_f64().unwrap()).sum::<f64>()-1.0).abs()<1e-12);
+    }
+    #[test]
     fn custom_motor_manual_validation_and_removal() {
         let source=SourceDesc {
             path:"/dev/null".into(),format:crate::source::InputFormat::S16Le,

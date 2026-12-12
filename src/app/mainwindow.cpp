@@ -64,7 +64,12 @@
 #include <QButtonGroup>
 #include <QSpinBox>
 #include <QStandardItemModel>
-namespace { QString crosshatchPresetOf(const QByteArray &options); }
+namespace {
+QString crosshatchPresetOf(const QByteArray &options);
+constexpr double kDefaultFirDelayUs=0.25;
+constexpr double kDefaultFirEvenPercent=-10.0;
+constexpr double kDefaultFirOddPercent=10.0;
+}
 #include <QGroupBox>
 #include <QFormLayout>
 #include <QSignalBlocker>
@@ -378,14 +383,14 @@ void MainWindow::buildUi()
         form->addRow(label,s);
         return s;
     };
-    m_manualDelay=spin(tr("Delay"),QStringLiteral("firDelay"),0.025,2.0,0.025,0.25,tr(" us"));
-    m_manualEven=spin(tr("Amplitude (even)"),QStringLiteral("firEven"),-25,25,0.25,0,tr(" %"));
-    m_manualOdd=spin(tr("Phase (odd)"),QStringLiteral("firOdd"),-25,25,0.25,0,tr(" %"));
+    m_manualDelay=spin(tr("Delay"),QStringLiteral("firDelay"),0.025,2.0,0.025,kDefaultFirDelayUs,tr(" us"));
+    m_manualEven=spin(tr("Amplitude (even)"),QStringLiteral("firEven"),-25,25,0.25,kDefaultFirEvenPercent,tr(" %"));
+    m_manualOdd=spin(tr("Phase (odd)"),QStringLiteral("firOdd"),-25,25,0.25,kDefaultFirOddPercent,tr(" %"));
     auto slider = [&](QDoubleSpinBox *s, const QString &name) {
         auto *bar=new QSlider(Qt::Horizontal);
         bar->setObjectName(name);
         bar->setRange(-100,100);
-        bar->setValue(0);
+        bar->setValue(qRound(s->value()*4));
         bar->setTracking(true);
         bar->setAccessibleName(s->objectName());
         connect(bar,&QSlider::valueChanged,s,[s](int v){s->setValue(v*0.25);});
@@ -401,7 +406,7 @@ void MainWindow::buildUi()
     form->insertRow(2,m_evenSlider);
     form->addRow(m_oddSlider);
     manualLayout->addLayout(form);
-    auto *manualHint = new QLabel(tr("Adjust B live. Use B as adjustment base to add a correction at another delay. A never changes."));
+    auto *manualHint = new QLabel(tr("Adjust B live. Default: 0.250 us, -10% even, +10% odd. Use B as adjustment base for another correction. A never changes."));
     manualHint->setWordWrap(true);
     manualLayout->addWidget(manualHint);
     auto *rebase = new QPushButton(tr("Use B as adjustment base"));
@@ -410,6 +415,15 @@ void MainWindow::buildUi()
     manualRow->addWidget(rebase,1);
     manualRow->addWidget(clear);
     manualLayout->addLayout(manualRow);
+    auto *defaults=new QPushButton(tr("Apply default FIR correction"));
+    defaults->setObjectName(QStringLiteral("applyDefaultFir"));
+    manualLayout->addWidget(defaults);
+    connect(defaults,&QPushButton::clicked,this,[this]{
+        if(!m_engine->source())return;
+        setManualFirValues(kDefaultFirDelayUs,kDefaultFirEvenPercent,kDefaultFirOddPercent);
+        // Keep the frozen seed: clicking again must not accumulate the same correction.
+        applyManualFir();
+    });
     m_manualTimer.setSingleShot(true);
     m_manualTimer.setInterval(250);
     connect(&m_manualTimer,&QTimer::timeout,this,[this]{applyManualFir();});
@@ -418,6 +432,7 @@ void MainWindow::buildUi()
     connect(rebase,&QPushButton::clicked,this,[this]{
         if (m_manualTimer.isActive()) {m_manualTimer.stop();applyManualFir();}
         resetManualFir();
+        refreshFirControls();
         m_firQuality->setPlainText(tr("Current B is the new manual adjustment base. A is unchanged."));
     });
     connect(clear,&QPushButton::clicked,this,[this]{applyManualFir(true);});
@@ -440,6 +455,7 @@ void MainWindow::buildUi()
     connect(m_settingsPanel, &SettingsPanel::profileMakerModeChanged, this, [this](bool on) {
         m_view->setComparisonEnabled(on);
         resetManualFir();
+        refreshFirControls();
         if (!on) clearBeforeCache(); // retain the immutable original specification
         updateComparison();
     });
@@ -2798,7 +2814,7 @@ void MainWindow::refreshFirControls()
             rate=f.value(QStringLiteral("sample_rate_hz")).toDouble();
         }
     }
-    m_firState->setText(count==0 ? tr("FIR: no coefficients") :
+    m_firState->setText(count==0 ? tr("FIR: no coefficients (default ready to apply)") :
         tr("FIR: %1 taps, %2 MHz, %3").arg(count).arg(rate/1e6,0,'f',3).arg(m_firEnabled->isChecked()?tr("enabled"):tr("disabled")));
     if (m_manualBox) m_manualBox->setEnabled(bool(m_engine->source()));
     m_firEnabled->setEnabled(bool(m_engine->source()));
@@ -2810,6 +2826,10 @@ void MainWindow::refreshFirControls()
             m_manualDelay->setRange(std::max(0.025,1.0/refMHz),std::min(2.0,64.0/refMHz));
         }
     }
+    // A fresh capture without coefficients displays the preferred starting
+    // values. A saved FIR or an active manual seed must not be overwritten.
+    if(count==0 && !m_manualApplying && m_manualBase.isEmpty())
+        setManualFirValues(kDefaultFirDelayUs,kDefaultFirEvenPercent,kDefaultFirOddPercent);
 }
 
 void MainWindow::setFirEnabled(bool enabled)
@@ -2832,11 +2852,15 @@ void MainWindow::setFirEnabled(bool enabled)
             f.value(QStringLiteral("type")).toString()==QStringLiteral("fir")) ++firCount;
     }
     if(enabled) {
-        // The motor requires exactly one valid FIR when enabled. Create an
-        // exact identity on first enable rather than an invalid empty list.
-        if(firCount==0) list.append(QJsonObject{{QStringLiteral("kind"),QStringLiteral("Fir")},
-            {QStringLiteral("sample_rate_hz"),source->rfHz()},{QStringLiteral("anchor"),0},
-            {QStringLiteral("taps"),QJsonArray{1.0}}});
+        // First enable creates the preferred correction, not an identity FIR.
+        // Leave imported or previously saved coefficients intact.
+        if(firCount==0) {
+            m_manualBase.clear();
+            setManualFirValues(kDefaultFirDelayUs,kDefaultFirEvenPercent,kDefaultFirOddPercent);
+            applyManualFir();
+            refreshFirControls();
+            return;
+        }
         const QString value=QString::fromUtf8(QJsonDocument(list).toJson(QJsonDocument::Compact));
         auto options=m_settings->changedValues(QStringLiteral("decoder"));
         options.insert(key,value);
@@ -2845,21 +2869,28 @@ void MainWindow::setFirEnabled(bool enabled)
         if(!td::Spec::create(source,m_open.profile,QJsonDocument(options).toJson(QJsonDocument::Compact),&error)) {
             m_firQuality->setPlainText(error);refreshFirControls();return;
         }
-        if(firCount==0) m_settings->setValue(key,value);
     }
     m_settings->setValue(QStringLiteral("luma_fir_eq"),enabled);
+}
+
+void MainWindow::setManualFirValues(double delay,double even,double odd)
+{
+    if(!m_manualEven||!m_evenSlider||!m_oddSlider)return;
+    const QSignalBlocker a(m_manualEven),b(m_manualOdd),c(m_evenSlider),d(m_oddSlider),e(m_manualDelay);
+    m_manualDelay->setValue(delay);
+    m_manualEven->setValue(even);
+    m_manualOdd->setValue(odd);
+    m_evenSlider->setValue(qRound(m_manualEven->value()*4));
+    m_oddSlider->setValue(qRound(m_manualOdd->value()*4));
 }
 
 void MainWindow::resetManualFir()
 {
     m_manualTimer.stop();
     m_manualBase.clear();
-    if (!m_manualEven) return;
-    const QSignalBlocker a(m_manualEven), b(m_manualOdd), c(m_evenSlider), d(m_oddSlider);
-    m_manualEven->setValue(0);
-    m_manualOdd->setValue(0);
-    m_evenSlider->setValue(0);
-    m_oddSlider->setValue(0);
+    // Rebasing makes the current filter the seed. Zero *additional*
+    // correction is the only truthful value until a new adjustment is made.
+    setManualFirValues(kDefaultFirDelayUs,0.0,0.0);
 }
 
 void MainWindow::applyManualFir(bool remove)
@@ -2877,7 +2908,11 @@ void MainWindow::applyManualFir(bool remove)
     } else {
         QString error;
         const QByteArray data=td::adjustFir(m_engine->source(),m_open.profile,m_manualBase,m_manualDelay->value(),even,odd,remove,&error);
-        if (data.isEmpty()) {m_firQuality->setPlainText(tr("Manual FIR rejected: %1").arg(error));return;}
+        if (data.isEmpty()) {
+            refreshFirControls();
+            m_firQuality->setPlainText(tr("Manual FIR rejected: %1").arg(error));
+            return;
+        }
         result=QJsonDocument::fromJson(data).object();
     }
     m_manualApplying=true;

@@ -851,7 +851,13 @@ is never presented as A. Screenshots and exports still use B.
 
 The manual delay, amplitude and phase controls remain live. Use B as adjustment
 base to accumulate corrections at different delays without changing original A.
-Enable FIR creates a unity filter if none exists. The raw coefficient table and
+For a capture with no FIR coefficients, the preferred starting correction is
+0.250 us delay, -10% even amplitude and +10% odd phase. Enable FIR applies
+these values on first enable; the filter remains opt-in. Existing saved FIRs
+are not overwritten. Apply default FIR correction sets the three controls
+and applies them relative to the frozen manual seed; repeated clicks do not
+accumulate the correction. Use B as adjustment base intentionally rebases
+and zeroes the incremental amplitude/phase controls. The raw coefficient table and
 advanced JSON editor have been removed from the Profile Maker. The generated
 coefficients are retained by Save Preset As and Export Profile JSON.
 

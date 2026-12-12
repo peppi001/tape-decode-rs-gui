@@ -141,6 +141,7 @@ private:
     void resetComparison();
     void applyManualFir(bool remove = false);
     void resetManualFir();
+    void setManualFirValues(double delay,double even,double odd);
     void refreshFirControls();
     QWidget *buildCrosshatchPanel();
     QWidget *buildEdgeCorrectionPanel(bool chroma);
