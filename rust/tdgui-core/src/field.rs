@@ -8,6 +8,7 @@ pub struct Field {
     /// chroma (NTSC colour-framed fields in the second colour frame are
     /// written inverted, which depends on the field's `seq_no`).
     chroma_written: Option<Vec<u16>>,
+    corrected_luma: Option<Vec<u16>>,
 }
 
 impl Field {
@@ -20,11 +21,15 @@ impl Field {
         Self {
             inner,
             chroma_written,
+            corrected_luma: None,
         }
     }
 
     /// Encoded 16-bit luma (`Raw` luma is never requested).
+    pub(crate) fn set_corrected_luma(&mut self, luma:Vec<u16>) {self.corrected_luma=Some(luma);}
+
     pub fn luma(&self) -> &[u16] {
+        if let Some(y)=self.corrected_luma.as_deref(){return y;}
         match self.inner.luma() {
             LumaOutput::Encoded(values) => values,
             LumaOutput::Raw(_) => &[],

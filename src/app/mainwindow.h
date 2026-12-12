@@ -6,6 +6,8 @@
 #include <QElapsedTimer>
 #include <QFutureWatcher>
 #include <QTimer>
+#include <QJsonObject>
+#include <QHash>
 
 #include "engine/frame.h"
 #include "audio/hifisource.h"
@@ -36,7 +38,6 @@ class QToolButton;
 class QPushButton;
 class QSlider;
 class QSpinBox;
-class QTableWidget;
 class QPlainTextEdit;
 class QCheckBox;
 class QMenu;
@@ -141,10 +142,12 @@ private:
     void applyManualFir(bool remove = false);
     void resetManualFir();
     void refreshFirControls();
-    void refreshTapEditor();
-    void applyTapEditor();
+    QWidget *buildCrosshatchPanel();
+    void refreshCrosshatchControls();
+    void refreshCrosshatchBand();
+    void applyCrosshatchControls();
+    void selectCrosshatchPreset(const QString &preset);
     void setFirEnabled(bool enabled);
-    void editFir();
     void exportFirProfile();
     void updateComparison();
     void revertComparison();
@@ -237,16 +240,20 @@ private:
     QDoubleSpinBox *m_manualOdd = nullptr;
     QSlider *m_evenSlider = nullptr;
     QSlider *m_oddSlider = nullptr;
-    QWidget *m_tapBox = nullptr;
-    QDoubleSpinBox *m_tapRate = nullptr;
-    QSpinBox *m_tapCount = nullptr;
-    QSpinBox *m_tapAnchor = nullptr;
-    QTableWidget *m_taps = nullptr;
-    QLabel *m_tapInfo = nullptr;
-    QByteArray m_tapSeed;
-    bool m_tapLoading = false;
     QByteArray m_manualBase;
     bool m_manualApplying = false;
+    QWidget *m_crosshatchBox = nullptr;
+    QComboBox *m_crosshatchPreset = nullptr;
+    QWidget *m_crosshatchPal = nullptr;
+    QWidget *m_crosshatchExtreme = nullptr;
+    QWidget *m_crosshatchNtsc = nullptr;
+    QComboBox *m_crosshatchBand = nullptr;
+    QCheckBox *m_crosshatchBandEnabled = nullptr;
+    QComboBox *m_crosshatchOrder = nullptr;
+    QHash<QString,QDoubleSpinBox *> m_crosshatchGlobalControls;
+    QHash<QString,QDoubleSpinBox *> m_crosshatchBandControls;
+    QJsonObject m_crosshatchDraft;
+    bool m_crosshatchLoading = false;
     bool m_showTooltips = false;
     QTimer m_manualTimer;
     bool m_comparisonRebase = true;

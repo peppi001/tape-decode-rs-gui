@@ -444,6 +444,10 @@ td::SpecPtr PreviewEngine::sessionSpec(const td::SpecPtr &spec, bool lumaOnly)
     std::lock_guard<std::mutex> lock(m_lumaSpecMutex);
     if (m_lumaSpecFor != spec) {
         QJsonObject o = QJsonDocument::fromJson(spec->optionsJson()).object();
+        // Crosshatch needs the chroma TBC even for a luma-only display.
+        const auto cross=QJsonDocument::fromJson(o.value(QStringLiteral("crosshatch_settings")).toString().toUtf8()).object();
+        if (!cross.isEmpty() && cross.value(QStringLiteral("preset")).toString()!=QLatin1String("off")
+            && cross.value(QStringLiteral("mix")).toDouble(1.0)>0.0) return spec;
         o.insert(QStringLiteral("skip_chroma"), true);
         QString err;
         m_lumaSpec = td::Spec::create(m_source, spec->profile(), QJsonDocument(o).toJson(QJsonDocument::Compact), &err);

@@ -849,19 +849,36 @@ is never presented as A. Screenshots and exports still use B.
 
 ### Manual FIR tuning
 
-Auto FIR is removed from the GUI and native search entry points. The existing
-manual delay, amplitude and phase controls remain live (amplitude and phase
-range ±25%; the native FIR energy limit still applies). Use B as adjustment base
-to accumulate corrections at different delays without changing original A.
-Enable FIR creates a unity filter if none exists. The decoder supports exactly one
-active FIR. The direct coefficient editor exposes the reference sample rate (2–1000
-MHz), tap count (1–129), anchor index and every coefficient. Use Normalize DC to
-adjust the anchor coefficient so the sum is one. Apply to B validates the complete
-filter using the actual decoder constructor and applies it atomically; the absolute
-sum must not exceed four. Raw edits are not auto-applied while incomplete. Other
-luma filters are preserved. Response/advanced JSON remains available for plotting
-the FIR. Export Profile JSON saves the flattened profile, Save Preset As retains
-GUI options. CLI switches are separate.
+The manual delay, amplitude and phase controls remain live. Use B as adjustment
+base to accumulate corrections at different delays without changing original A.
+Enable FIR creates a unity filter if none exists. The raw coefficient table and
+advanced JSON editor have been removed from the Profile Maker. The generated
+coefficients are retained by Save Preset As and Export Profile JSON.
+
+### Crosshatch Remover
+
+Choose Off, PAL Default, PAL Extreme or NTSC Default. PAL presets are for PAL
+captures, NTSC Default for NTSC captures. The default is Off. Switch Off before
+changing to an incompatible standard; incompatible saved presets are rejected. Factory values
+are imported from vhs-crosshatch-fix at 15ea03dcc769e2f9463f65cf06be6167ee2e29da.
+PAL Default exposes all six harmonic bands individually, with the original
+1.254 MHz band enabled by default, plus its frequency, bandwidth, vertical
+center/width, strength, order and chroma gate controls. PAL Extreme uses the
+original notch, spatial and same-parity temporal stages; their strengths can
+be reduced independently from the original 100%. NTSC has separate fundamental
+and second-harmonic strength. Overall strength blends the correction with the
+original decoded luma; 100% uses the actual algorithm output. No correction
+touches the chroma TBC. Reset preset parameters restores the factory settings.
+
+Correction is applied after RF decoding and before the existing Y/C renderer
+in preview and export. The temporal stream retains four previous/four future
+fields, rejects duplicate or discontinuous neighbors, and flushes at EOF.
+Preview runs one RF decoding worker in PAL Extreme to bound temporal memory;
+the correction itself uses Rayon. Capture/seek/export boundaries have less
+temporal context than interior fields, so results there may differ from full
+standalone TBC processing. Unsupported geometries are rejected. Luma-only
+display still needs decoded chroma when correction is active. Save Preset As
+stores these GUI options; a tape-decode profile JSON alone does not.
 
 Tooltips remain disabled by default; View > Show pop-up tooltips restores them.
 The optional Help button opens a fixed-height scrollable explanation area.

@@ -63,7 +63,8 @@
 #include <QSlider>
 #include <QButtonGroup>
 #include <QSpinBox>
-#include <QTableWidget>
+#include <QStandardItemModel>
+namespace { QString crosshatchPresetOf(const QByteArray &options); }
 #include <QGroupBox>
 #include <QFormLayout>
 #include <QSignalBlocker>
@@ -420,7 +421,6 @@ void MainWindow::buildUi()
         m_firQuality->setPlainText(tr("Current B is the new manual adjustment base. A is unchanged."));
     });
     connect(clear,&QPushButton::clicked,this,[this]{applyManualFir(true);});
-    auto *edit = new QPushButton(tr("FIR response / advanced JSON..."));
     auto *exportProfile = new QPushButton(tr("Export Profile JSON..."));
     m_firQuality = new QPlainTextEdit(tr("Manual settings affect B only."));
     m_firQuality->setReadOnly(true);
@@ -428,100 +428,9 @@ void MainWindow::buildUi()
     m_firQuality->setFixedHeight(m_firQuality->fontMetrics().lineSpacing()*3+16);
     abLayout->addWidget(m_firQuality);
     abLayout->addWidget(manual);
-    auto *tapToggle = new QToolButton;
-    tapToggle->setText(tr("FIR coefficients (all parameters)"));
-    tapToggle->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
-    tapToggle->setArrowType(Qt::DownArrow);
-    tapToggle->setCheckable(true);
-    tapToggle->setChecked(true);
-    abLayout->addWidget(tapToggle);
-    m_tapBox = new QWidget;
-    auto *tapLayout = new QVBoxLayout(m_tapBox);
-    tapLayout->setContentsMargins(0,0,0,0);
-    auto *tapForm=new QFormLayout;
-    m_tapRate=new QDoubleSpinBox;
-    m_tapRate->setRange(2.0,1000.0);
-    m_tapRate->setDecimals(9);
-    m_tapRate->setSingleStep(0.1);
-    m_tapRate->setSuffix(tr(" MHz"));
-    m_tapRate->setKeyboardTracking(false);
-    m_tapRate->setObjectName(QStringLiteral("firReferenceRate"));
-    m_tapCount=new QSpinBox;
-    m_tapCount->setRange(1,129);
-    m_tapCount->setObjectName(QStringLiteral("firTapCount"));
-    m_tapAnchor=new QSpinBox;
-    m_tapAnchor->setRange(0,0);
-    m_tapAnchor->setObjectName(QStringLiteral("firAnchor"));
-    tapForm->addRow(tr("Reference rate"),m_tapRate);
-    tapForm->addRow(tr("Tap count"),m_tapCount);
-    tapForm->addRow(tr("Anchor index"),m_tapAnchor);
-    tapLayout->addLayout(tapForm);
-    m_taps=new QTableWidget(1,1);
-    m_taps->setObjectName(QStringLiteral("firTapTable"));
-    m_taps->setHorizontalHeaderLabels({tr("Coefficient")});
-    m_taps->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
-    m_taps->setFixedHeight(185);
-    m_taps->setItem(0,0,new QTableWidgetItem(QStringLiteral("1")));
-    tapLayout->addWidget(m_taps);
-    m_tapInfo=new QLabel(tr("DC sum = 1; absolute sum ≤ 4 required."));
-    m_tapInfo->setWordWrap(true);
-    tapLayout->addWidget(m_tapInfo);
-    auto *tapButtons=new QHBoxLayout;
-    auto *normalize=new QPushButton(tr("Normalize DC"));
-    auto *applyTaps=new QPushButton(tr("Apply to B"));
-    applyTaps->setObjectName(QStringLiteral("applyFirTaps"));
-    tapButtons->addWidget(normalize);
-    tapButtons->addWidget(applyTaps);
-    tapLayout->addLayout(tapButtons);
-    abLayout->addWidget(m_tapBox);
-    connect(tapToggle,&QToolButton::toggled,this,[this,tapToggle](bool on){
-        tapToggle->setArrowType(on?Qt::DownArrow:Qt::RightArrow);
-        m_tapBox->setVisible(on);
-    });
-    auto showSums=[this]{
-        if(m_tapLoading) return;
-        double dc=0,l1=0;
-        for(int i=0;i<m_taps->rowCount();++i) {
-            bool ok=false;
-            const auto *item=m_taps->item(i,0);
-            const double v=item?QLocale::c().toDouble(item->text(),&ok):0.0;
-            if(!ok||!std::isfinite(v)) {m_tapInfo->setText(tr("Invalid coefficient at tap %1").arg(i));return;}
-            dc+=v;l1+=std::abs(v);
-        }
-        m_tapInfo->setText(tr("Unapplied edits | DC %1 | L1 %2").arg(dc,0,'g',10).arg(l1,0,'g',10));
-    };
-    connect(m_taps,&QTableWidget::cellChanged,this,[showSums](int,int){showSums();});
-    connect(m_tapRate,&QDoubleSpinBox::valueChanged,this,[showSums](double){showSums();});
-    connect(m_tapAnchor,&QSpinBox::valueChanged,this,[showSums](int){showSums();});
-    connect(m_tapCount,&QSpinBox::valueChanged,this,[this,showSums](int count){
-        if(m_tapLoading) return;
-        const int old=m_taps->rowCount();
-        {const QSignalBlocker block(m_taps);
-            m_taps->setRowCount(count);
-            for(int i=old;i<count;++i) m_taps->setItem(i,0,new QTableWidgetItem(QStringLiteral("0")));
-        }
-        m_tapAnchor->setMaximum(count-1);
-        showSums();
-    });
-    connect(normalize,&QPushButton::clicked,this,[this]{
-        double dc=0;
-        for(int i=0;i<m_taps->rowCount();++i) {
-            bool ok=false;
-            const auto *item=m_taps->item(i,0);
-            const double v=item?QLocale::c().toDouble(item->text(),&ok):0.0;
-            if(!ok||!std::isfinite(v)) {m_tapInfo->setText(tr("Fix invalid coefficients first."));return;}
-            dc+=v;
-        }
-        auto *anchor=m_taps->item(m_tapAnchor->value(),0);
-        const double v=QLocale::c().toDouble(anchor->text())+1.0-dc;
-        if(!std::isfinite(v)) return;
-        anchor->setText(QString::number(v,'g',17));
-    });
-    connect(applyTaps,&QPushButton::clicked,this,&MainWindow::applyTapEditor);
-    abLayout->addWidget(edit);
+    abLayout->addWidget(buildCrosshatchPanel());
     abLayout->addWidget(exportProfile);
     abLayout->addWidget(saveProfile);
-    connect(edit, &QPushButton::clicked, this, &MainWindow::editFir);
     connect(exportProfile, &QPushButton::clicked, this, &MainWindow::exportFirProfile);
     m_settingsPanel->setProfileMakerActions(abActions);
     refreshFirControls();
@@ -2240,7 +2149,11 @@ bool MainWindow::openCapture(const OpenRequest &request, QString *error, bool re
     m_view->clearFrame();
     m_view->setMessage(QString());
     resetComparison();
+    if(crosshatchPresetOf(spec->optionsJson())==QLatin1String("pal_extreme"))
+        m_engine->setDecodeThreads(1);
     m_engine->setInput(source, spec);
+    applyPreviewThreads();
+    refreshCrosshatchControls();
     m_beforeSource = source;
     m_beforeSpec = spec;
     m_comparisonRebase = false;
@@ -2512,9 +2425,216 @@ void MainWindow::clearPicture()
     updateScopes();
 }
 
+namespace {
+QJsonObject crosshatchFactory(const QString &preset)
+{
+    QJsonArray bands;
+    const double frequencies[]={0.627,1.254,1.881,2.508,3.135,3.762};
+    for(int i=0;i<6;++i) {
+        const double phase=(i+1)/8.0;
+        bands.append(QJsonObject{
+            {QStringLiteral("enabled"),i==1},
+            {QStringLiteral("center_mhz"),frequencies[i]},
+            {QStringLiteral("horizontal_width_mhz"),0.14},
+            {QStringLiteral("vertical_center"),std::min(phase,1.0-phase)},
+            {QStringLiteral("vertical_width"),0.035},
+            {QStringLiteral("strength"),0.99},
+            {QStringLiteral("order"),4},
+            {QStringLiteral("chroma_threshold"),300.0},
+            {QStringLiteral("chroma_ramp"),1500.0}});
+    }
+    return QJsonObject{{QStringLiteral("preset"),preset},{QStringLiteral("mix"),1.0},
+        {QStringLiteral("pal"),QJsonObject{{QStringLiteral("bands"),bands}}},
+        {QStringLiteral("notch"),1.0},{QStringLiteral("spatial"),1.0},{QStringLiteral("temporal"),1.0},
+        {QStringLiteral("fundamental"),1.0},{QStringLiteral("second"),1.0}};
+}
+
+QString crosshatchPresetOf(const QByteArray &options)
+{
+    const auto o=QJsonDocument::fromJson(options).object();
+    const auto c=QJsonDocument::fromJson(o.value(QStringLiteral("crosshatch_settings")).toString().toUtf8()).object();
+    return c.value(QStringLiteral("preset")).toString(QStringLiteral("off"));
+}
+}
+
+QWidget *MainWindow::buildCrosshatchPanel()
+{
+    auto *group=new QGroupBox(tr("Crosshatch Remover"));
+    m_crosshatchBox=group;
+    auto *layout=new QVBoxLayout(group);
+    m_crosshatchPreset=new QComboBox;
+    m_crosshatchPreset->setObjectName(QStringLiteral("crosshatchPreset"));
+    m_crosshatchPreset->addItem(tr("Off"),QStringLiteral("off"));
+    m_crosshatchPreset->addItem(tr("PAL Default"),QStringLiteral("pal_default"));
+    m_crosshatchPreset->addItem(tr("PAL Extreme"),QStringLiteral("pal_extreme"));
+    m_crosshatchPreset->addItem(tr("NTSC Default"),QStringLiteral("ntsc_default"));
+    layout->addWidget(m_crosshatchPreset);
+    auto *reset=new QPushButton(tr("Reset preset parameters"));
+    layout->addWidget(reset);
+    auto makeSpin=[this](QFormLayout *form,QHash<QString,QDoubleSpinBox *> &map,
+                         const QString &key,const QString &label,double lo,double hi,double step,int decimals,const QString &suffix) {
+        auto *spin=new QDoubleSpinBox;
+        spin->setObjectName(QStringLiteral("crosshatch_")+key);
+        spin->setRange(lo,hi);spin->setSingleStep(step);spin->setDecimals(decimals);
+        spin->setSuffix(suffix);spin->setKeyboardTracking(false);
+        form->addRow(label,spin);
+        map.insert(key,spin);
+        connect(spin,&QDoubleSpinBox::valueChanged,this,[this](double){applyCrosshatchControls();});
+        return spin;
+    };
+    auto *global=new QFormLayout;
+    auto *mix=makeSpin(global,m_crosshatchGlobalControls,QStringLiteral("mix"),tr("Overall strength"),0,100,1,1,tr(" %"));
+    auto *mixSlider=new QSlider(Qt::Horizontal);
+    mixSlider->setRange(0,100);
+    mixSlider->setValue(100);
+    global->addRow(mixSlider);
+    connect(mixSlider,&QSlider::valueChanged,mix,[mix](int v){mix->setValue(v);});
+    connect(mix,&QDoubleSpinBox::valueChanged,mixSlider,[mixSlider](double v){const QSignalBlocker b(mixSlider);mixSlider->setValue(qRound(v));});
+    layout->addLayout(global);
+    m_crosshatchPal=new QWidget;
+    auto *palLayout=new QVBoxLayout(m_crosshatchPal);
+    palLayout->setContentsMargins(0,0,0,0);
+    m_crosshatchBand=new QComboBox;
+    m_crosshatchBand->setObjectName(QStringLiteral("crosshatchBand"));
+    const QStringList names={QStringLiteral("H1 - 0.627 MHz"),QStringLiteral("H2 - 1.254 MHz"),
+        QStringLiteral("H3 - 1.881 MHz"),QStringLiteral("H4 - 2.508 MHz"),
+        QStringLiteral("H5 - 3.135 MHz"),QStringLiteral("H6 - 3.762 MHz")};
+    m_crosshatchBand->addItems(names);
+    m_crosshatchBand->setCurrentIndex(1);
+    palLayout->addWidget(m_crosshatchBand);
+    m_crosshatchBandEnabled=new QCheckBox(tr("Enable this band"));
+    palLayout->addWidget(m_crosshatchBandEnabled);
+    auto *pf=new QFormLayout;
+    auto &b=m_crosshatchBandControls;
+    makeSpin(pf,b,QStringLiteral("center_mhz"),tr("Center frequency"),0.2,4.5,0.001,3,tr(" MHz"));
+    makeSpin(pf,b,QStringLiteral("horizontal_width_mhz"),tr("Horizontal width"),0.01,0.5,0.005,3,tr(" MHz"));
+    makeSpin(pf,b,QStringLiteral("vertical_center"),tr("Vertical center"),0,0.5,0.005,3,QString());
+    makeSpin(pf,b,QStringLiteral("vertical_width"),tr("Vertical width"),0.005,0.2,0.005,3,QString());
+    makeSpin(pf,b,QStringLiteral("strength"),tr("Band strength"),0,99,1,1,tr(" %"));
+    m_crosshatchOrder=new QComboBox;
+    for(int order:{2,4,6,8}) m_crosshatchOrder->addItem(QString::number(order),order);
+    pf->addRow(tr("Filter order"),m_crosshatchOrder);
+    makeSpin(pf,b,QStringLiteral("chroma_threshold"),tr("Chroma threshold"),0,15000,100,0,QString());
+    makeSpin(pf,b,QStringLiteral("chroma_ramp"),tr("Chroma ramp"),1,15000,100,0,QString());
+    palLayout->addLayout(pf);
+    layout->addWidget(m_crosshatchPal);
+    m_crosshatchExtreme=new QWidget;
+    auto *ef=new QFormLayout(m_crosshatchExtreme);
+    ef->setContentsMargins(0,0,0,0);
+    makeSpin(ef,m_crosshatchGlobalControls,QStringLiteral("notch"),tr("Notch strength"),0,100,1,1,tr(" %"));
+    makeSpin(ef,m_crosshatchGlobalControls,QStringLiteral("spatial"),tr("Spatial strength"),0,100,1,1,tr(" %"));
+    makeSpin(ef,m_crosshatchGlobalControls,QStringLiteral("temporal"),tr("Temporal strength"),0,100,1,1,tr(" %"));
+    layout->addWidget(m_crosshatchExtreme);
+    m_crosshatchNtsc=new QWidget;
+    auto *nf=new QFormLayout(m_crosshatchNtsc);
+    nf->setContentsMargins(0,0,0,0);
+    makeSpin(nf,m_crosshatchGlobalControls,QStringLiteral("fundamental"),tr("Fundamental strength"),0,100,1,1,tr(" %"));
+    makeSpin(nf,m_crosshatchGlobalControls,QStringLiteral("second"),tr("Second harmonic"),0,100,1,1,tr(" %"));
+    layout->addWidget(m_crosshatchNtsc);
+    auto *hint=new QLabel(tr("Only B is modified. PAL Extreme uses adjacent fields and is slower. All factory values match the standalone remover; 100% keeps the original correction."));
+    hint->setWordWrap(true);
+    layout->addWidget(hint);
+    connect(m_crosshatchPreset,&QComboBox::currentIndexChanged,this,[this](int){
+        if(!m_crosshatchLoading) selectCrosshatchPreset(m_crosshatchPreset->currentData().toString());
+    });
+    connect(reset,&QPushButton::clicked,this,[this]{selectCrosshatchPreset(m_crosshatchPreset->currentData().toString());});
+    connect(m_crosshatchBand,&QComboBox::currentIndexChanged,this,[this](int){refreshCrosshatchBand();});
+    connect(m_crosshatchBandEnabled,&QCheckBox::toggled,this,[this](bool){applyCrosshatchControls();});
+    connect(m_crosshatchOrder,&QComboBox::currentIndexChanged,this,[this](int){applyCrosshatchControls();});
+    refreshCrosshatchControls();
+    return group;
+}
+
+void MainWindow::selectCrosshatchPreset(const QString &preset)
+{
+    m_crosshatchDraft=crosshatchFactory(preset);
+    if(preset==QLatin1String("off"))
+        m_settings->reset(QStringLiteral("crosshatch_settings"));
+    else
+        m_settings->setValue(QStringLiteral("crosshatch_settings"),
+            QString::fromUtf8(QJsonDocument(m_crosshatchDraft).toJson(QJsonDocument::Compact)));
+    refreshCrosshatchControls();
+}
+
+void MainWindow::refreshCrosshatchBand()
+{
+    if(!m_crosshatchBandEnabled || m_crosshatchLoading) return;
+    const auto bands=m_crosshatchDraft.value(QStringLiteral("pal")).toObject().value(QStringLiteral("bands")).toArray();
+    const int idx=m_crosshatchBand->currentIndex();
+    if(idx<0||idx>=bands.size()) return;
+    const auto band=bands[idx].toObject();
+    m_crosshatchLoading=true;
+    m_crosshatchBandEnabled->setChecked(band.value(QStringLiteral("enabled")).toBool());
+    m_crosshatchOrder->setCurrentIndex(m_crosshatchOrder->findData(band.value(QStringLiteral("order")).toInt()));
+    for(auto i=m_crosshatchBandControls.cbegin();i!=m_crosshatchBandControls.cend();++i)
+        i.value()->setValue(band.value(i.key()).toDouble()*(i.key()==QLatin1String("strength")?100.0:1.0));
+    m_crosshatchLoading=false;
+}
+
+void MainWindow::refreshCrosshatchControls()
+{
+    if(!m_crosshatchPreset||m_crosshatchLoading) return;
+    const QString raw=m_settings->value(QStringLiteral("crosshatch_settings")).toString();
+    const auto loaded=QJsonDocument::fromJson(raw.toUtf8()).object();
+    const QString preset=loaded.value(QStringLiteral("preset")).toString(QStringLiteral("off"));
+    m_crosshatchDraft=crosshatchFactory(preset);
+    for(auto i=loaded.begin();i!=loaded.end();++i) m_crosshatchDraft.insert(i.key(),i.value());
+    m_crosshatchLoading=true;
+    const int idx=m_crosshatchPreset->findData(preset);
+    m_crosshatchPreset->setCurrentIndex(std::max(0,idx));
+    for(auto i=m_crosshatchGlobalControls.cbegin();i!=m_crosshatchGlobalControls.cend();++i)
+        i.value()->setValue(m_crosshatchDraft.value(i.key()).toDouble(1.0)*100.0);
+    m_crosshatchPal->setVisible(preset==QLatin1String("pal_default"));
+    m_crosshatchExtreme->setVisible(preset==QLatin1String("pal_extreme"));
+    m_crosshatchNtsc->setVisible(preset==QLatin1String("ntsc_default"));
+    const auto vp=m_engine->videoParams();
+    if(auto *model=qobject_cast<QStandardItemModel *>(m_crosshatchPreset->model())) {
+        const bool pal=vp.system==QLatin1String("PAL")&&vp.colorSystem==QLatin1String("PAL")&&vp.hasChroma;
+        const bool ntsc=vp.system==QLatin1String("NTSC")&&vp.colorSystem==QLatin1String("NTSC")&&vp.hasChroma;
+        model->item(1)->setEnabled(pal);
+        model->item(2)->setEnabled(pal);
+        model->item(3)->setEnabled(ntsc);
+    }
+    // Off must remain selectable even when opening a capture with a saved
+    // incompatible preset failed before a source/spec could be installed.
+    for(auto i=m_crosshatchGlobalControls.cbegin();i!=m_crosshatchGlobalControls.cend();++i)
+        i.value()->setEnabled(preset!=QLatin1String("off") && bool(m_engine->source()));
+    m_crosshatchPal->setEnabled(bool(m_engine->source()));
+    m_crosshatchExtreme->setEnabled(bool(m_engine->source()));
+    m_crosshatchNtsc->setEnabled(bool(m_engine->source()));
+    m_crosshatchLoading=false;
+    refreshCrosshatchBand();
+}
+
+void MainWindow::applyCrosshatchControls()
+{
+    if(m_crosshatchLoading||!m_crosshatchPreset||!m_crosshatchBandEnabled) return;
+    if(m_crosshatchPreset->currentData().toString()==QLatin1String("off"))return;
+    for(auto i=m_crosshatchGlobalControls.cbegin();i!=m_crosshatchGlobalControls.cend();++i)
+        m_crosshatchDraft.insert(i.key(),i.value()->value()/100.0);
+    if(m_crosshatchPreset->currentData().toString()==QLatin1String("pal_default")){
+        auto pal=m_crosshatchDraft.value(QStringLiteral("pal")).toObject();
+        auto bands=pal.value(QStringLiteral("bands")).toArray();
+        const int idx=m_crosshatchBand->currentIndex();
+        if(idx>=0&&idx<bands.size()){
+            auto band=bands[idx].toObject();
+            band.insert(QStringLiteral("enabled"),m_crosshatchBandEnabled->isChecked());
+            band.insert(QStringLiteral("order"),m_crosshatchOrder->currentData().toInt());
+            for(auto i=m_crosshatchBandControls.cbegin();i!=m_crosshatchBandControls.cend();++i)
+                band.insert(i.key(),i.value()->value()/(i.key()==QLatin1String("strength")?100.0:1.0));
+            bands[idx]=band;
+            pal.insert(QStringLiteral("bands"),bands);
+            m_crosshatchDraft.insert(QStringLiteral("pal"),pal);
+        }
+    }
+    m_settings->setValue(QStringLiteral("crosshatch_settings"),
+        QString::fromUtf8(QJsonDocument(m_crosshatchDraft).toJson(QJsonDocument::Compact)));
+}
+
 void MainWindow::refreshFirControls()
 {
     if (!m_firEnabled) return;
+    refreshCrosshatchControls();
     const QSignalBlocker a(m_firEnabled), b(m_legacyAgc);
     m_firEnabled->setChecked(m_settings->flag(QStringLiteral("luma_fir_eq")));
     m_legacyAgc->setChecked(m_settings->flag(QStringLiteral("legacy_chroma_agc")));
@@ -2542,7 +2662,6 @@ void MainWindow::refreshFirControls()
             m_manualDelay->setRange(std::max(0.025,1.0/refMHz),std::min(2.0,64.0/refMHz));
         }
     }
-    refreshTapEditor();
 }
 
 void MainWindow::setFirEnabled(bool enabled)
@@ -2581,103 +2700,6 @@ void MainWindow::setFirEnabled(bool enabled)
         if(firCount==0) m_settings->setValue(key,value);
     }
     m_settings->setValue(QStringLiteral("luma_fir_eq"),enabled);
-}
-
-void MainWindow::refreshTapEditor()
-{
-    if(!m_taps) return;
-    const auto source=m_engine->source();
-    m_tapBox->setEnabled(bool(source));
-    const QString key=QStringLiteral("video_custom_luma_filters");
-    QString raw=m_settings->value(key).toString();
-    if(raw.isEmpty()) raw=m_settings->profileDefault(key).toString();
-    if(raw.isEmpty()) raw=QStringLiteral("[]");
-    // Include source rate and profile in the editor identity. Do not
-    // overwrite unapplied edits simply because a picture was re-rendered.
-    const QByteArray seed=QJsonDocument(QJsonArray{m_open.profile,source?source->rfHz():m_open.rfHz,raw}).toJson(QJsonDocument::Compact);
-    if(seed==m_tapSeed) return;
-    m_tapSeed=seed;
-    QJsonObject fir;
-    int firCount=0;
-    for(const auto &v:QJsonDocument::fromJson(raw.toUtf8()).array()) {
-        const auto f=v.toObject();
-        if(f.value(QStringLiteral("kind")).toString()==QStringLiteral("Fir") ||
-            f.value(QStringLiteral("type")).toString()==QStringLiteral("fir")) {fir=f;++firCount;}
-    }
-    QJsonArray taps=fir.value(QStringLiteral("taps")).toArray();
-    const bool existing=firCount==1 && !taps.isEmpty() && taps.size()<=129;
-    if(!existing) taps=QJsonArray{1.0};
-    m_tapLoading=true;
-    m_tapRate->setValue(existing?fir.value(QStringLiteral("sample_rate_hz")).toDouble()/1e6:(source?source->rfHz():m_open.rfHz)/1e6);
-    m_tapCount->setValue(int(taps.size()));
-    m_tapAnchor->setMaximum(int(taps.size())-1);
-    m_tapAnchor->setValue(existing?fir.value(QStringLiteral("anchor")).toInt():0);
-    m_taps->setRowCount(int(taps.size()));
-    double dc=0,l1=0;
-    for(int i=0;i<taps.size();++i) {
-        const double v=taps[i].toDouble();
-        dc+=v;l1+=std::abs(v);
-        m_taps->setItem(i,0,new QTableWidgetItem(QString::number(v,'g',17)));
-    }
-    m_tapLoading=false;
-    m_tapInfo->setText(firCount>1?tr("Multiple FIRs are unsupported; Remove FIR first."):
-        existing?tr("Current B coefficients | DC %1 | L1 %2").arg(dc,0,'g',10).arg(l1,0,'g',10):
-        tr("No FIR in B. Identity shown; Apply to B creates a filter."));
-}
-
-void MainWindow::applyTapEditor()
-{
-    const auto source=m_engine->source();
-    if(!source) return;
-    // Do not race a debounced basis edit with exact coefficient entry.
-    m_manualTimer.stop();
-    const QString key=QStringLiteral("video_custom_luma_filters");
-    QString raw=m_settings->value(key).toString();
-    if(raw.isEmpty()) raw=m_settings->profileDefault(key).toString();
-    QJsonArray list;
-    int firCount=0;
-    const auto existing=QJsonDocument::fromJson(raw.toUtf8());
-    if(!raw.isEmpty()&&!existing.isArray()) {m_tapInfo->setText(tr("Existing filter list is invalid."));return;}
-    QJsonArray taps;
-    double dc=0,l1=0;
-    for(int i=0;i<m_taps->rowCount();++i) {
-        const auto *item=m_taps->item(i,0);
-        bool ok=false;
-        const double v=item?QLocale::c().toDouble(item->text(),&ok):0.0;
-        if(!ok||!std::isfinite(v)) {m_tapInfo->setText(tr("Invalid coefficient at tap %1").arg(i));return;}
-        taps.append(v);dc+=v;l1+=std::abs(v);
-    }
-    if(std::abs(dc-1.0)>1e-6||l1>4.0) {m_tapInfo->setText(tr("Requires DC sum 1 (Normalize DC) and L1 ≤ 4."));return;}
-    const QJsonObject fir{{QStringLiteral("kind"),QStringLiteral("Fir")},
-        {QStringLiteral("sample_rate_hz"),m_tapRate->value()*1e6},
-        {QStringLiteral("anchor"),m_tapAnchor->value()},{QStringLiteral("taps"),taps}};
-    for(const auto &v:existing.array()) {
-        const auto f=v.toObject();
-        if(f.value(QStringLiteral("kind")).toString()==QStringLiteral("Fir") ||
-            f.value(QStringLiteral("type")).toString()==QStringLiteral("fir")) {
-            if(++firCount==1) list.append(fir);
-        } else list.append(v);
-    }
-    if(firCount>1) {m_tapInfo->setText(tr("Multiple FIRs are unsupported; Remove FIR first."));return;}
-    if(firCount==0) list.append(fir);
-    const QString value=QString::fromUtf8(QJsonDocument(list).toJson(QJsonDocument::Compact));
-    auto options=m_settings->changedValues(QStringLiteral("decoder"));
-    options.insert(key,value);
-    options.insert(QStringLiteral("luma_fir_eq"),true);
-    QString error;
-    if(!td::Spec::create(source,m_open.profile,QJsonDocument(options).toJson(QJsonDocument::Compact),&error)) {
-        m_tapInfo->setText(error);return;
-    }
-    resetManualFir();
-    m_manualApplying=true;
-    m_settings->setValue(key,value);
-    m_settings->setValue(QStringLiteral("luma_fir_eq"),true);
-    m_manualApplying=false;
-    m_tapSeed.clear();
-    refreshFirControls();
-    m_firQuality->setPlainText(tr("Exact FIR coefficients applied to B. Original A is unchanged."));
-    m_respecTimer.stop();
-    rebuildSpec();
 }
 
 void MainWindow::resetManualFir()
@@ -2724,116 +2746,6 @@ void MainWindow::applyManualFir(bool remove)
     rebuildSpec();
 }
 
-void MainWindow::editFir()
-{
-    const QString key = QStringLiteral("video_custom_luma_filters");
-    QString current = m_settings->value(key).toString();
-    if (current.isEmpty()) current = m_settings->profileDefault(key).toString();
-    if (current.isEmpty()) current = QStringLiteral("[]");
-    QDialog dialog(this);
-    dialog.setWindowTitle(tr("FIR coefficients and response"));
-    dialog.resize(760, 650);
-    auto *layout = new QVBoxLayout(&dialog);
-    auto *hint = new QLabel(tr("Advanced JSON and FIR response. The left panel provides direct numeric editing. Frequency and phase describe the FIR alone, not the complete decoder."));
-    hint->setWordWrap(true);
-    layout->addWidget(hint);
-    auto *editor = new QPlainTextEdit;
-    const auto parsed = QJsonDocument::fromJson(current.toUtf8());
-    editor->setPlainText(parsed.isArray() ? QString::fromUtf8(parsed.toJson(QJsonDocument::Indented)) : current);
-    layout->addWidget(editor, 1);
-    auto *unity = new QPushButton(tr("Create unity FIR"));
-    layout->addWidget(unity);
-    auto *graph = new QLabel;
-    graph->setAlignment(Qt::AlignCenter);
-    layout->addWidget(graph);
-    auto *summary = new QLabel;
-    summary->setWordWrap(true);
-    layout->addWidget(summary);
-    auto refresh = [=] {
-        const auto doc = QJsonDocument::fromJson(editor->toPlainText().toUtf8());
-        QJsonObject fir;
-        for (const auto &v : doc.array()) {
-            const auto o=v.toObject();
-            if (o.value(QStringLiteral("kind")).toString()==QStringLiteral("Fir") || o.value(QStringLiteral("type")).toString()==QStringLiteral("fir")) { fir=o; break; }
-        }
-        const auto taps=fir.value(QStringLiteral("taps")).toArray();
-        const double rate=fir.value(QStringLiteral("sample_rate_hz")).toDouble();
-        const int anchor=fir.value(QStringLiteral("anchor")).toInt(-1);
-        if (taps.isEmpty() || taps.size()>129 || anchor<0 || anchor>=taps.size() || rate<=0) {
-            graph->clear(); summary->setText(tr("No valid FIR to plot.")); return;
-        }
-        QImage canvas(680, 300, QImage::Format_RGB32);
-        canvas.fill(QColor(30,30,30));
-        QPainter p(&canvas); p.setRenderHint(QPainter::Antialiasing);
-        const double pi=std::acos(-1.0);
-        double dc=0, peak=1e-9;
-        for (const auto &v:taps) {dc+=v.toDouble();peak=std::max(peak,std::abs(v.toDouble()));}
-        for (int band=0;band<3;++band) {
-            const QRectF box(50,band*100+16,615,70);
-            p.setPen(QColor(100,100,100));p.drawRect(box);
-            p.setPen(Qt::white);
-            p.drawText(5,band*100+12,band==0?tr("Magnitude (dB)"):band==1?tr("Phase (deg)"):tr("Impulse response"));
-            p.drawText(QRectF(50,band*100+86,615,14),Qt::AlignRight,
-                band==2?tr("Tap %1").arg(taps.size()-1):tr("%1 MHz").arg(rate/2e6,0,'f',3));
-            p.setPen(QPen(QColor(80,190,255),1.5));
-            QPointF previous;
-            const int count=band==2?int(taps.size()):320;
-            for (int i=0;i<count;++i) {
-                const double x=double(i)/std::max(1,count-1);
-                double y;
-                if (band==2) y=0.5-0.45*taps[i].toDouble()/peak;
-                else {
-                    std::complex<double> h(0,0);
-                    for (int j=0;j<taps.size();++j) h+=taps[j].toDouble()*std::polar(1.0,-pi*x*(j-anchor));
-                    y=band==0?(12.0-std::clamp(20.0*std::log10(std::max(1e-9,std::abs(h))),-48.0,12.0))/60.0:
-                        0.5-std::arg(h)/(2*pi);
-                }
-                QPointF point(box.left()+box.width()*x,box.top()+box.height()*y);
-                if (band==2) p.drawLine(QPointF(point.x(),box.center().y()),point);
-                else if (i) p.drawLine(previous,point);
-                previous=point;
-            }
-        }
-        p.end();
-        graph->setPixmap(QPixmap::fromImage(canvas));
-        summary->setText(tr("%1 taps | reference %2 MHz | anchor %3 | DC gain %4").arg(taps.size()).arg(rate/1e6,0,'f',6).arg(anchor).arg(dc,0,'f',6));
-    };
-    connect(editor,&QPlainTextEdit::textChanged,&dialog,refresh);
-    connect(unity,&QPushButton::clicked,&dialog,[=] {
-        auto doc=QJsonDocument::fromJson(editor->toPlainText().toUtf8());
-        if (!doc.isArray()) { summary->setText(tr("Fix invalid JSON first.")); return; }
-        QJsonArray list;
-        for (const auto &v:doc.array()) {
-            const auto o=v.toObject();
-            if (o.value(QStringLiteral("kind")).toString()!=QStringLiteral("Fir") && o.value(QStringLiteral("type")).toString()!=QStringLiteral("fir")) list.append(v);
-        }
-        list.append(QJsonObject{{QStringLiteral("kind"),QStringLiteral("Fir")},{QStringLiteral("sample_rate_hz"),m_open.rfHz},
-            {QStringLiteral("anchor"),0},{QStringLiteral("taps"),QJsonArray{1.0}}});
-        editor->setPlainText(QString::fromUtf8(QJsonDocument(list).toJson(QJsonDocument::Indented)));
-    });
-    auto *buttons=new QDialogButtonBox(QDialogButtonBox::Ok|QDialogButtonBox::Cancel);
-    layout->addWidget(buttons);
-    connect(buttons,&QDialogButtonBox::rejected,&dialog,&QDialog::reject);
-    connect(buttons,&QDialogButtonBox::accepted,&dialog,[&] {
-        QJsonParseError err;
-        auto doc=QJsonDocument::fromJson(editor->toPlainText().toUtf8(),&err);
-        if (!doc.isArray()) { summary->setText(tr("Expected a JSON array: %1").arg(err.errorString()));return; }
-        const QString value=QString::fromUtf8(doc.toJson(QJsonDocument::Compact));
-        auto options=m_settings->changedValues(QStringLiteral("decoder"));
-        options.insert(key,value);
-        options.insert(QStringLiteral("luma_fir_eq"),true);
-        QString error;
-        if (m_engine->source() && !td::Spec::create(m_engine->source(),m_open.profile,QJsonDocument(options).toJson(QJsonDocument::Compact),&error)) {
-            summary->setText(error);return;
-        }
-        m_settings->setValue(key,value);
-        m_settings->setValue(QStringLiteral("luma_fir_eq"),true);
-        dialog.accept();
-    });
-    refresh();
-    dialog.exec();
-}
-
 void MainWindow::exportFirProfile()
 {
     QString error;
@@ -2846,7 +2758,7 @@ void MainWindow::exportFirProfile()
     if (!out.open(QIODevice::WriteOnly) || out.write(data)!=data.size() || !out.commit()) {
         QMessageBox::warning(this,tr("Export Profile"),out.errorString());return;
     }
-    QMessageBox::information(this,tr("Export Profile"),tr("Profile saved. For CLI decoding, use --profile-file and enable --luma-fir-eq and --legacy-chroma-agc as appropriate. Other CLI options are not stored in the profile; save a GUI preset for the complete settings."));
+    QMessageBox::information(this,tr("Export Profile"),tr("Profile saved. For CLI decoding, use --profile-file and enable --luma-fir-eq and --legacy-chroma-agc as appropriate. Crosshatch is a GUI-native post-TBC stage; save a GUI preset for the complete settings."));
 }
 
 void MainWindow::clearBeforeCache()
@@ -2863,7 +2775,6 @@ void MainWindow::clearBeforeCache()
 void MainWindow::resetComparison()
 {
     resetManualFir();
-    m_tapSeed.clear();
     if (m_view) m_view->setComparisonSplit(0.5);
     m_comparisonRebase = true;
     m_beforeSpec.reset();
@@ -3049,7 +2960,9 @@ void MainWindow::updateScopes()
 void MainWindow::onSettingChanged(const QString &key, const QString &consumer)
 {
     if (consumer == QLatin1String("decoder") && !m_manualApplying
-        && key != QLatin1String("legacy_chroma_agc")) resetManualFir();
+        && key != QLatin1String("legacy_chroma_agc")
+        && key != QLatin1String("crosshatch_settings")) resetManualFir();
+    if (key==QLatin1String("crosshatch_settings")) refreshCrosshatchControls();
     if (SettingsPanel::isProfileMakerKey(key)) {
         refreshFirControls();
         if (!m_manualApplying && m_firQuality)
@@ -3150,7 +3063,11 @@ void MainWindow::applySpec(const td::SpecPtr &spec, const QByteArray &options)
     const bool profileChanged = m_engine->spec() && m_engine->spec()->profile() != spec->profile();
     // Decoding stopped (no decoder for the last profile): start again at the playhead.
     const bool restart = !m_engine->spec() && m_engine->source();
+    if(crosshatchPresetOf(spec->optionsJson())==QLatin1String("pal_extreme"))
+        m_engine->setDecodeThreads(1);
     m_engine->setSpec(spec);
+    applyPreviewThreads();
+    refreshCrosshatchControls();
     if (m_comparisonRebase || !m_beforeSpec || m_beforeSource!=m_engine->source()) {
         clearBeforeCache();
         m_beforeSource=m_engine->source();
@@ -3184,6 +3101,8 @@ void MainWindow::applyPreviewThreads()
     int n = m_settings->value(QStringLiteral("preview_threads")).toInt();
     if (n <= 0)
         n = std::max(1, QThread::idealThreadCount() - 1);
+    if(m_engine->spec() && crosshatchPresetOf(m_engine->spec()->optionsJson())==QLatin1String("pal_extreme"))
+        n=1;
     m_engine->setDecodeThreads(n);
     m_engine->setConvergeFields(m_settings->value(QStringLiteral("preview_converge_fields")).toInt());
     const QString seq = m_settings->value(QStringLiteral("preview_sequential_read")).toString();

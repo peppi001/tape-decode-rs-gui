@@ -644,3 +644,13 @@ needs `hifi_ref_default.wav` (the default-configuration output above) in
    `scripts/upstream-diff.sh --check` must pass.
 4. Regenerate `hifi_ref_default.wav` with the new hifi-decode and run
    `hifi_quality` and the `hifi_rust` tests; update §7.5.
+
+## Crosshatch Remover provenance
+
+The GUI's Rust core embeds the DSP, PAL, NTSC and PAL settings source from
+[peppi001/vhs-crosshatch-fix@15ea03d](https://github.com/peppi001/vhs-crosshatch-fix/tree/15ea03dcc769e2f9463f65cf06be6167ee2e29da).
+The adapter uses decoded fields in memory and preserves field order, chroma and
+metadata. Changes to the imported kernels are module paths and optional stage
+strength multipliers; factory values retain the original arithmetic. The older
+experimental tape-decode crosshatch plan is not enabled. The standalone noise,
+chroma alignment and deringing features are not included in this port.

@@ -15,6 +15,7 @@ pub mod upstream;
 // The copied files refer to each other as `crate::<module>`, as upstream.
 pub(crate) use upstream::{cli, decode, fields_match, flac, metadata, profiles, reader, spec_metadata};
 
+pub(crate) mod crosshatch;
 pub mod export;
 pub mod ffi;
 pub mod field;

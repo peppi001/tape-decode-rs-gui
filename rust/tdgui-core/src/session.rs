@@ -25,6 +25,7 @@ pub struct Session {
     /// The first sample the decoder still needs (everything before it is consumed).
     position: u64,
     pending: VecDeque<WriteableField>,
+    crosshatch: Option<crate::crosshatch::Stream>,
     emitted: usize,
     /// Fields starting before this sample are dropped (seek warm-up).
     min_file_loc: u64,
@@ -95,6 +96,7 @@ impl Session {
             base: first_needed,
             position: first_needed,
             pending: VecDeque::new(),
+            crosshatch: spec.crosshatch.clone().map(crate::crosshatch::Stream::new),
             emitted: 0,
             min_file_loc: 0,
             eof: false,
@@ -130,7 +132,7 @@ impl Session {
 
     /// True once the input is exhausted and every field has been returned.
     pub fn eof(&self) -> bool {
-        self.eof && self.pending.is_empty()
+        self.eof && self.pending.is_empty() && self.crosshatch.as_ref().is_none_or(|s|s.is_empty())
     }
 
     pub fn metadata(&self) -> Option<&DecoderMetadata> {
@@ -150,6 +152,7 @@ impl Session {
         let mut out = Vec::new();
         loop {
             while out.len() < max_fields {
+                if self.crosshatch.is_some() && cancel.is_some_and(|c|c.load(Ordering::Relaxed)) {return Ok(out);}
                 let Some(mut field) = self.pending.pop_front() else {
                     break;
                 };
@@ -158,7 +161,11 @@ impl Session {
                 }
                 self.emitted += 1;
                 field.set_sequence_position(self.emitted);
-                out.push(Field::new(field));
+                let field=Field::new(field);
+                if let Some(s)=self.crosshatch.as_mut(){if let Some(f)=s.push(field)?{out.push(f);}}else{out.push(field);}
+            }
+            if self.eof && self.pending.is_empty() {
+                if let Some(s)=self.crosshatch.as_mut(){while out.len()<max_fields {if let Some(f)=s.pop(){out.push(f);}else{break;}}}
             }
             if out.len() >= max_fields
                 || self.eof

@@ -37,6 +37,7 @@ pub struct Spec {
     pub spec: Arc<DecoderSpec>,
     pub rf_hz: f64,
     pub info: VideoInfo,
+    pub(crate) crosshatch: Option<crate::crosshatch::Config>,
     /// Whether `--secam-servo-passes 2` calibration applies.
     pub needs_secam_calibration: bool,
     /// The calibrated spec for preview sessions, computed once on first use.
@@ -96,7 +97,9 @@ impl Spec {
             has_chroma: spec.decodes_chroma() && !request.skip_chroma,
             chroma_phase_continuous: spec.chroma_phase_continuous(),
         };
+        let crosshatch=crate::crosshatch::Config::new(&args.crosshatch_settings,&info)?;
         Ok(Self {
+            crosshatch,
             args,
             request,
             spec,

@@ -33,6 +33,22 @@ struct ChannelSink {
     end: Option<u64>,
     stop: Arc<AtomicBool>,
     position: Arc<AtomicU64>,
+    crosshatch: Option<crate::crosshatch::Stream>,
+}
+
+impl ChannelSink {
+    fn send_field(&self,field:Field)->bool {
+        let loc=field.inner.info.file_loc;
+        if self.tx.send(Msg::Field(Box::new(field))).is_err(){return false;}
+        self.position.fetch_max(loc,Ordering::Relaxed);
+        !self.stop.load(Ordering::Relaxed)
+    }
+    fn flush(&mut self) {
+        while !self.stop.load(Ordering::Relaxed) {
+            let Some(f)=self.crosshatch.as_mut().and_then(|s|s.pop()) else {break};
+            if !self.send_field(f){break;}
+        }
+    }
 }
 
 impl FieldSink for ChannelSink {
@@ -40,12 +56,9 @@ impl FieldSink for ChannelSink {
         if self.end.is_some_and(|end| field.info.file_loc >= end) {
             return Ok(false);
         }
-        let file_loc = field.info.file_loc;
-        if self.tx.send(Msg::Field(Box::new(Field::new(field)))).is_err() {
-            return Ok(false); // The consumer is gone.
-        }
-        self.position.fetch_max(file_loc, Ordering::Relaxed);
-        Ok(!self.stop.load(Ordering::Relaxed))
+        let field=Field::new(field);
+        let ready=if let Some(s)=self.crosshatch.as_mut(){s.push(field)?}else{Some(field)};
+        Ok(if let Some(f)=ready{self.send_field(f)}else{!self.stop.load(Ordering::Relaxed)})
     }
 
     fn keep_going(&mut self) -> bool {
@@ -83,6 +96,7 @@ impl Export {
         let position = Arc::new(AtomicU64::new(params.in_sample));
         let source = source.clone();
         let request_spec = Arc::clone(&spec.spec);
+        let crosshatch=spec.crosshatch.clone().map(crate::crosshatch::Stream::new);
         let calibration = spec.needs_secam_calibration.then(|| (spec.request.clone(), spec.args.luma_fir_eq));
         let thread_stop = Arc::clone(&stop);
         let thread_position = Arc::clone(&position);
@@ -101,6 +115,7 @@ impl Export {
                             end: None,
                             stop: Arc::clone(&thread_stop),
                             position: thread_position,
+                            crosshatch,
                         },
                         &thread_stop,
                     )
@@ -229,5 +244,6 @@ fn run_export(
         };
         decode_all_mt(reader, &mut sink, spec, mt, params.in_sample, params.out_sample)?;
     }
+    sink.flush();
     Ok(())
 }

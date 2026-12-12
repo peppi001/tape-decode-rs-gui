@@ -1,5 +1,17 @@
 [
   {
+    "key": "crosshatch_settings",
+    "label": "Crosshatch Remover settings",
+    "cli_flag": null,
+    "type": "string",
+    "default": "",
+    "nullable": false,
+    "help": "GUI-native post-TBC Crosshatch Remover configuration. Use the Profile Maker controls; not a tape-decode CLI flag.",
+    "group": "profile_luma",
+    "consumer": "decoder",
+    "hidden": true
+  },
+  {
     "key": "luma_fir_eq",
     "label": "FIR luma equalizer",
     "cli_flag": "--luma-fir-eq",
