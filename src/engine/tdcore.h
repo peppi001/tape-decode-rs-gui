@@ -123,9 +123,6 @@ private:
 using SpecPtr = std::shared_ptr<Spec>;
 
 QByteArray resolvedProfileJson(const QString &profile, const QByteArray &options, QString *error);
-QByteArray optimizeFir(const SourcePtr &source, const QString &profile, const QByteArray &options,
-                       quint64 center, double seconds, const CancelPtr &cancel, QString *error);
-QByteArray firProgress(const CancelPtr &cancel);
 QByteArray adjustFir(const SourcePtr &source, const QString &profile, const QByteArray &options,
                      double delay, double even, double odd, bool remove, QString *error);
 

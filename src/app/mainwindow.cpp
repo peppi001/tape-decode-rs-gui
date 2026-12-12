@@ -60,8 +60,10 @@
 #include <QDialogButtonBox>
 #include <QDialog>
 #include <QPlainTextEdit>
-#include <QProgressBar>
 #include <QSlider>
+#include <QButtonGroup>
+#include <QSpinBox>
+#include <QTableWidget>
 #include <QGroupBox>
 #include <QFormLayout>
 #include <QSignalBlocker>
@@ -256,9 +258,6 @@ MainWindow::~MainWindow()
 {
     qApp->removeEventFilter(this);
     m_manualTimer.stop();
-    m_firPoll.stop();
-    if (m_firCancel) m_firCancel->trigger();
-    m_firWatcher.waitForFinished();
     m_autoSaveWatcher.waitForFinished(); // it reads the engine's field index
     delete m_jobs; // a top-level window of its own (showJobs)
 }
@@ -318,15 +317,39 @@ void MainWindow::buildUi()
     m_comparisonInfo->setWordWrap(true);
     abLayout->addWidget(m_comparisonInfo);
     auto *abRow = new QHBoxLayout;
-    m_acceptComparison = new QPushButton(tr("Accept B"));
-    m_acceptComparison->setObjectName(QStringLiteral("acceptComparison"));
-    m_revertComparison = new QPushButton(tr("Revert to A"));
+    auto *viewA = new QPushButton(tr("A Original"));
+    auto *viewSplit = new QPushButton(tr("Split"));
+    auto *viewB = new QPushButton(tr("B Modified"));
+    viewA->setObjectName(QStringLiteral("showOriginal"));
+    viewSplit->setObjectName(QStringLiteral("showSplit"));
+    viewB->setObjectName(QStringLiteral("showModified"));
+    auto *views=new QButtonGroup(this);
+    views->setExclusive(true);
+    for (auto *button : {viewA,viewSplit,viewB}) {
+        button->setCheckable(true);
+        views->addButton(button);
+        abRow->addWidget(button);
+    }
+    // The checked button always describes the actual visible image.
+    // Keep the requested split internally and restore it once A is ready.
+    auto syncViews=[this,viewA,viewSplit,viewB]{
+        const bool available=m_view->hasComparisonFrame();
+        viewA->setEnabled(available);
+        viewSplit->setEnabled(available);
+        const double value=m_view->comparisonSplit();
+        (!available||value<=0.0?viewB:value>=1.0?viewA:viewSplit)->setChecked(true);
+    };
+    connect(viewA,&QPushButton::clicked,this,[this]{m_view->setComparisonSplit(1.0);});
+    connect(viewSplit,&QPushButton::clicked,this,[this]{m_view->setComparisonSplit(0.5);});
+    connect(viewB,&QPushButton::clicked,this,[this]{m_view->setComparisonSplit(0.0);});
+    connect(m_view,&VideoView::comparisonSplitChanged,this,[syncViews](double){syncViews();});
+    connect(m_view,&VideoView::comparisonAvailabilityChanged,this,[syncViews](bool){syncViews();});
+    syncViews();
+    m_revertComparison = new QPushButton(tr("Reset B to original"));
     m_revertComparison->setObjectName(QStringLiteral("revertComparison"));
-    m_acceptComparison->setEnabled(false);
     m_revertComparison->setEnabled(false);
-    abRow->addWidget(m_acceptComparison);
-    abRow->addWidget(m_revertComparison);
     abLayout->addLayout(abRow);
+    abLayout->addWidget(m_revertComparison);
     auto *saveProfile = new QPushButton(tr("Save Preset As..."));
     connect(saveProfile, &QPushButton::clicked, this, [this] { m_presets->savePresetAs(); });
     auto *filters = new QGroupBox(tr("FIR and chroma"));
@@ -339,7 +362,7 @@ void MainWindow::buildUi()
     m_firState->setWordWrap(true);
     filtersLayout->addWidget(m_firState);
     abLayout->addWidget(filters);
-    connect(m_firEnabled,&QCheckBox::toggled,this,[this](bool on) {m_settings->setValue(QStringLiteral("luma_fir_eq"),on);});
+    connect(m_firEnabled,&QCheckBox::toggled,this,&MainWindow::setFirEnabled);
     connect(m_legacyAgc,&QCheckBox::toggled,this,[this](bool on) {m_settings->setValue(QStringLiteral("legacy_chroma_agc"),on);});
 
     auto *manual = new QGroupBox(tr("Manual FIR correction"));
@@ -355,12 +378,12 @@ void MainWindow::buildUi()
         return s;
     };
     m_manualDelay=spin(tr("Delay"),QStringLiteral("firDelay"),0.025,2.0,0.025,0.25,tr(" us"));
-    m_manualEven=spin(tr("Amplitude (even)"),QStringLiteral("firEven"),-10,10,0.25,0,tr(" %"));
-    m_manualOdd=spin(tr("Phase (odd)"),QStringLiteral("firOdd"),-10,10,0.25,0,tr(" %"));
+    m_manualEven=spin(tr("Amplitude (even)"),QStringLiteral("firEven"),-25,25,0.25,0,tr(" %"));
+    m_manualOdd=spin(tr("Phase (odd)"),QStringLiteral("firOdd"),-25,25,0.25,0,tr(" %"));
     auto slider = [&](QDoubleSpinBox *s, const QString &name) {
         auto *bar=new QSlider(Qt::Horizontal);
         bar->setObjectName(name);
-        bar->setRange(-40,40);
+        bar->setRange(-100,100);
         bar->setValue(0);
         bar->setTracking(true);
         bar->setAccessibleName(s->objectName());
@@ -377,7 +400,7 @@ void MainWindow::buildUi()
     form->insertRow(2,m_evenSlider);
     form->addRow(m_oddSlider);
     manualLayout->addLayout(form);
-    auto *manualHint = new QLabel(tr("Live preview after each adjustment. Negative/positive values change the symmetric or antisymmetric FIR coefficients. Changes use one fixed seed until accepted or rebased."));
+    auto *manualHint = new QLabel(tr("Adjust B live. Use B as adjustment base to add a correction at another delay. A never changes."));
     manualHint->setWordWrap(true);
     manualLayout->addWidget(manualHint);
     auto *rebase = new QPushButton(tr("Use B as adjustment base"));
@@ -397,104 +420,116 @@ void MainWindow::buildUi()
         m_firQuality->setPlainText(tr("Current B is the new manual adjustment base. A is unchanged."));
     });
     connect(clear,&QPushButton::clicked,this,[this]{applyManualFir(true);});
-    m_autoFir = new QPushButton(tr("Auto FIR (alpha.5)"));
-    m_autoFir->setObjectName(QStringLiteral("autoFir"));
-    abLayout->addWidget(m_autoFir);
-    auto *durationRow = new QHBoxLayout;
-    durationRow->addWidget(new QLabel(tr("Analysis duration")));
-    m_firDuration = new QDoubleSpinBox;
-    m_firDuration->setRange(0.25, 2.0);
-    m_firDuration->setDecimals(2);
-    m_firDuration->setSingleStep(0.1);
-    m_firDuration->setValue(0.6);
-    m_firDuration->setSuffix(tr(" s"));
-    durationRow->addWidget(m_firDuration);
-    abLayout->addLayout(durationRow);
-    m_firProgress = new QProgressBar;
-    m_firProgress->setRange(0,65);
-    m_firProgress->setValue(0);
-    m_firProgress->setFormat(tr("Trial %v / %m"));
-    m_firProgress->hide();
-    abLayout->addWidget(m_firProgress);
-    m_firProgressText = new QLabel;
-    m_firProgressText->setWordWrap(true);
-    m_firProgressText->hide();
-    abLayout->addWidget(m_firProgressText);
-    m_firPoll.setInterval(250);
-    connect(&m_firPoll,&QTimer::timeout,this,&MainWindow::pollFirProgress);
-    auto *edit = new QPushButton(tr("Edit FIR / response..."));
+    auto *edit = new QPushButton(tr("FIR response / advanced JSON..."));
     auto *exportProfile = new QPushButton(tr("Export Profile JSON..."));
-    m_firQuality = new QPlainTextEdit(tr("Quality analysis: not measured"));
+    m_firQuality = new QPlainTextEdit(tr("Manual settings affect B only."));
     m_firQuality->setReadOnly(true);
-    m_firQuality->setAccessibleName(tr("FIR analysis results"));
-    m_firQuality->setFixedHeight(m_firQuality->fontMetrics().lineSpacing()*5+16);
+    m_firQuality->setAccessibleName(tr("Manual FIR status"));
+    m_firQuality->setFixedHeight(m_firQuality->fontMetrics().lineSpacing()*3+16);
     abLayout->addWidget(m_firQuality);
     abLayout->addWidget(manual);
+    auto *tapToggle = new QToolButton;
+    tapToggle->setText(tr("FIR coefficients (all parameters)"));
+    tapToggle->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+    tapToggle->setArrowType(Qt::DownArrow);
+    tapToggle->setCheckable(true);
+    tapToggle->setChecked(true);
+    abLayout->addWidget(tapToggle);
+    m_tapBox = new QWidget;
+    auto *tapLayout = new QVBoxLayout(m_tapBox);
+    tapLayout->setContentsMargins(0,0,0,0);
+    auto *tapForm=new QFormLayout;
+    m_tapRate=new QDoubleSpinBox;
+    m_tapRate->setRange(2.0,1000.0);
+    m_tapRate->setDecimals(9);
+    m_tapRate->setSingleStep(0.1);
+    m_tapRate->setSuffix(tr(" MHz"));
+    m_tapRate->setKeyboardTracking(false);
+    m_tapRate->setObjectName(QStringLiteral("firReferenceRate"));
+    m_tapCount=new QSpinBox;
+    m_tapCount->setRange(1,129);
+    m_tapCount->setObjectName(QStringLiteral("firTapCount"));
+    m_tapAnchor=new QSpinBox;
+    m_tapAnchor->setRange(0,0);
+    m_tapAnchor->setObjectName(QStringLiteral("firAnchor"));
+    tapForm->addRow(tr("Reference rate"),m_tapRate);
+    tapForm->addRow(tr("Tap count"),m_tapCount);
+    tapForm->addRow(tr("Anchor index"),m_tapAnchor);
+    tapLayout->addLayout(tapForm);
+    m_taps=new QTableWidget(1,1);
+    m_taps->setObjectName(QStringLiteral("firTapTable"));
+    m_taps->setHorizontalHeaderLabels({tr("Coefficient")});
+    m_taps->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
+    m_taps->setFixedHeight(185);
+    m_taps->setItem(0,0,new QTableWidgetItem(QStringLiteral("1")));
+    tapLayout->addWidget(m_taps);
+    m_tapInfo=new QLabel(tr("DC sum = 1; absolute sum ≤ 4 required."));
+    m_tapInfo->setWordWrap(true);
+    tapLayout->addWidget(m_tapInfo);
+    auto *tapButtons=new QHBoxLayout;
+    auto *normalize=new QPushButton(tr("Normalize DC"));
+    auto *applyTaps=new QPushButton(tr("Apply to B"));
+    applyTaps->setObjectName(QStringLiteral("applyFirTaps"));
+    tapButtons->addWidget(normalize);
+    tapButtons->addWidget(applyTaps);
+    tapLayout->addLayout(tapButtons);
+    abLayout->addWidget(m_tapBox);
+    connect(tapToggle,&QToolButton::toggled,this,[this,tapToggle](bool on){
+        tapToggle->setArrowType(on?Qt::DownArrow:Qt::RightArrow);
+        m_tapBox->setVisible(on);
+    });
+    auto showSums=[this]{
+        if(m_tapLoading) return;
+        double dc=0,l1=0;
+        for(int i=0;i<m_taps->rowCount();++i) {
+            bool ok=false;
+            const auto *item=m_taps->item(i,0);
+            const double v=item?QLocale::c().toDouble(item->text(),&ok):0.0;
+            if(!ok||!std::isfinite(v)) {m_tapInfo->setText(tr("Invalid coefficient at tap %1").arg(i));return;}
+            dc+=v;l1+=std::abs(v);
+        }
+        m_tapInfo->setText(tr("Unapplied edits | DC %1 | L1 %2").arg(dc,0,'g',10).arg(l1,0,'g',10));
+    };
+    connect(m_taps,&QTableWidget::cellChanged,this,[showSums](int,int){showSums();});
+    connect(m_tapRate,&QDoubleSpinBox::valueChanged,this,[showSums](double){showSums();});
+    connect(m_tapAnchor,&QSpinBox::valueChanged,this,[showSums](int){showSums();});
+    connect(m_tapCount,&QSpinBox::valueChanged,this,[this,showSums](int count){
+        if(m_tapLoading) return;
+        const int old=m_taps->rowCount();
+        {const QSignalBlocker block(m_taps);
+            m_taps->setRowCount(count);
+            for(int i=old;i<count;++i) m_taps->setItem(i,0,new QTableWidgetItem(QStringLiteral("0")));
+        }
+        m_tapAnchor->setMaximum(count-1);
+        showSums();
+    });
+    connect(normalize,&QPushButton::clicked,this,[this]{
+        double dc=0;
+        for(int i=0;i<m_taps->rowCount();++i) {
+            bool ok=false;
+            const auto *item=m_taps->item(i,0);
+            const double v=item?QLocale::c().toDouble(item->text(),&ok):0.0;
+            if(!ok||!std::isfinite(v)) {m_tapInfo->setText(tr("Fix invalid coefficients first."));return;}
+            dc+=v;
+        }
+        auto *anchor=m_taps->item(m_tapAnchor->value(),0);
+        const double v=QLocale::c().toDouble(anchor->text())+1.0-dc;
+        if(!std::isfinite(v)) return;
+        anchor->setText(QString::number(v,'g',17));
+    });
+    connect(applyTaps,&QPushButton::clicked,this,&MainWindow::applyTapEditor);
     abLayout->addWidget(edit);
     abLayout->addWidget(exportProfile);
     abLayout->addWidget(saveProfile);
-    connect(m_autoFir, &QPushButton::clicked, this, &MainWindow::startFirOptimization);
     connect(edit, &QPushButton::clicked, this, &MainWindow::editFir);
     connect(exportProfile, &QPushButton::clicked, this, &MainWindow::exportFirProfile);
-    connect(&m_firWatcher, &QFutureWatcher<FirJob>::finished, this, [this] {
-        const FirJob job = m_firWatcher.result();
-        const bool cancelled = m_firCancel && m_firCancel->isTriggered();
-        pollFirProgress();
-        m_firPoll.stop();
-        m_firCancel.reset();
-        m_firProgressText->setText(cancelled ? tr("Cancelled") : tr("Search finished (%1 s)").arg(m_firClock.elapsed()/1000.0,0,'f',1));
-        m_manualBox->setEnabled(bool(m_engine->source()));
-        m_autoFir->setText(tr("Auto FIR (alpha.5)"));
-        m_firDuration->setEnabled(true);
-        const QByteArray now = QJsonDocument(m_settings->changedValues(QStringLiteral("decoder"))).toJson(QJsonDocument::Compact);
-        if (cancelled || job.source != m_engine->source() || job.profile != m_open.profile || job.options != now
-            || !m_settingsPanel->profileMakerMode()) {
-            m_firProgressText->setText(tr("Cancelled / discarded"));
-            m_firQuality->setPlainText(tr("Analysis cancelled or settings changed. Result discarded."));
-            return;
-        }
-        if (job.result.isEmpty()) {
-            m_firProgressText->setText(tr("Auto FIR failed — see error below"));
-            m_firQuality->setPlainText(tr("Auto FIR failed: %1").arg(job.error));
-            return;
-        }
-        const QJsonObject result = QJsonDocument::fromJson(job.result).object();
-        QString summary = result.value(QStringLiteral("summary")).toString();
-        const auto a = result.value(QStringLiteral("before")).toObject();
-        const auto b = result.value(QStringLiteral("after")).toObject();
-        const auto detail = result.value(QStringLiteral("detail")).toObject();
-        auto metric = [&](const QString &key, const QString &name) {
-            if (a.contains(key) && b.contains(key))
-                summary += QStringLiteral("\n%1: %2 → %3").arg(name).arg(a.value(key).toDouble(),0,'f',3).arg(b.value(key).toDouble(),0,'f',3);
-        };
-        metric(QStringLiteral("pre_rms_pct"), tr("Pre-ringing RMS (%)"));
-        metric(QStringLiteral("post_rms_pct"), tr("Post-ringing RMS (%)"));
-        metric(QStringLiteral("plateau_noise_ire"), tr("Plateau noise estimate (IRE)"));
-        if (!detail.isEmpty())
-            summary += tr("\nCoherent detail ≥ %1%; local ≥ %2%; median edge slope ≥ %3%")
-                .arg(detail.value(QStringLiteral("coherent_detail_pct")).toDouble(),0,'f',1)
-                .arg(detail.value(QStringLiteral("local_detail_pct")).toDouble(),0,'f',1)
-                .arg(detail.value(QStringLiteral("median_edge_pct")).toDouble(),0,'f',1);
-        const bool changed = result.value(QStringLiteral("changed")).toBool();
-        m_firProgressText->setText(changed ? tr("B updated — compare A/B (%1 s)").arg(m_firClock.elapsed()/1000.0,0,'f',1)
-                                          : tr("No FIR change — see result below (%1 s)").arg(m_firClock.elapsed()/1000.0,0,'f',1));
-        if (changed) {
-            resetManualFir();
-            // Single edits deliberately preserve A; do not use bulk preset loading.
-            m_settings->setValue(QStringLiteral("video_custom_luma_filters"), result.value(QStringLiteral("video_custom_luma_filters")));
-            m_settings->setValue(QStringLiteral("luma_fir_eq"), result.value(QStringLiteral("luma_fir_eq")));
-            m_respecTimer.stop();
-            rebuildSpec();
-        }
-        m_firQuality->setPlainText(summary);
-    });
     m_settingsPanel->setProfileMakerActions(abActions);
     refreshFirControls();
-    connect(m_acceptComparison, &QPushButton::clicked, this, &MainWindow::acceptComparison);
     connect(m_revertComparison, &QPushButton::clicked, this, &MainWindow::revertComparison);
     connect(m_settingsPanel, &SettingsPanel::profileMakerModeChanged, this, [this](bool on) {
         m_view->setComparisonEnabled(on);
-        resetComparison();
+        resetManualFir();
+        if (!on) clearBeforeCache(); // retain the immutable original specification
         updateComparison();
     });
     connect(m_beforeEngine, &PreviewEngine::frameChanged, this, [this](const FramePtr &frame, const QImage &image) {
@@ -509,15 +544,13 @@ void MainWindow::buildUi()
     });
     connect(m_beforeEngine, &PreviewEngine::errorOccurred, this, [this](const QString &error) {
         if (m_settingsPanel->profileMakerMode() && m_beforeRequestedFor) {
-            m_view->setComparisonStatus(tr("A/B: before decode failed"));
+            m_view->setComparisonStatus(tr("Original A decode failed"));
             m_comparisonInfo->setText(tr("A/B: %1").arg(error));
-            m_acceptComparison->setEnabled(false);
         }
     });
     connect(m_beforeEngine, &PreviewEngine::searchGaveUp, this, [this](quint64, quint64) {
         if (m_settingsPanel->profileMakerMode() && m_beforeRequestedFor) {
-            m_view->setComparisonStatus(tr("A/B: no matching before frame"));
-            m_acceptComparison->setEnabled(false);
+            m_view->setComparisonStatus(tr("Original A has no matching frame"));
         }
     });
     // The Source panel (capture file, format, rate, tape profile; audio) above the settings.
@@ -2208,11 +2241,9 @@ bool MainWindow::openCapture(const OpenRequest &request, QString *error, bool re
     m_view->setMessage(QString());
     resetComparison();
     m_engine->setInput(source, spec);
-    if (m_settingsPanel->profileMakerMode()) {
-        m_beforeSource = source;
-        m_beforeSpec = spec;
-        m_comparisonRebase = false;
-    }
+    m_beforeSource = source;
+    m_beforeSpec = spec;
+    m_comparisonRebase = false;
     updateRenderer();
     m_timeline->setLength(source->lengthSamples(), request.rfHz);
     const VideoParams p = spec->videoParams();
@@ -2481,30 +2512,6 @@ void MainWindow::clearPicture()
     updateScopes();
 }
 
-void MainWindow::pollFirProgress()
-{
-    if (!m_firCancel) return;
-    const auto p=QJsonDocument::fromJson(td::firProgress(m_firCancel)).object();
-    const QString elapsed=tr("%1 s").arg(m_firClock.elapsed()/1000.0,0,'f',1);
-    if (m_firCancel->isTriggered()) {
-        m_firProgressText->setText(tr("Cancelling... %1").arg(elapsed));
-        return;
-    }
-    const int total=p.value(QStringLiteral("total")).toInt(65);
-    const int trial=p.value(QStringLiteral("trial")).toInt();
-    m_firProgress->setRange(0,total);
-    m_firProgress->setValue(trial);
-    QString text=p.value(QStringLiteral("phase")).toString(tr("Starting analysis"));
-    text+=tr(" | %1").arg(elapsed);
-    if (trial>0) text+=tr("\nTested %1 | passed %2 | sync rejects %3 | detail rejects %4 | score rejects %5\nBest edge improvement %6% / %7%")
-        .arg(p.value(QStringLiteral("tested")).toInt()).arg(p.value(QStringLiteral("accepted")).toInt())
-        .arg(p.value(QStringLiteral("alignment_rejects")).toInt()).arg(p.value(QStringLiteral("detail_rejects")).toInt())
-        .arg(p.value(QStringLiteral("score_rejects")).toInt())
-        .arg(p.value(QStringLiteral("best_train_pct")).toDouble(),0,'f',2)
-        .arg(p.value(QStringLiteral("best_valid_pct")).toDouble(),0,'f',2);
-    m_firProgressText->setText(text);
-}
-
 void MainWindow::refreshFirControls()
 {
     if (!m_firEnabled) return;
@@ -2523,9 +2530,154 @@ void MainWindow::refreshFirControls()
             rate=f.value(QStringLiteral("sample_rate_hz")).toDouble();
         }
     }
-    m_firState->setText(count==0 ? tr("FIR: no coefficients (no effect)") :
+    m_firState->setText(count==0 ? tr("FIR: no coefficients") :
         tr("FIR: %1 taps, %2 MHz, %3").arg(count).arg(rate/1e6,0,'f',3).arg(m_firEnabled->isChecked()?tr("enabled"):tr("disabled")));
-    if (m_manualBox) m_manualBox->setEnabled(bool(m_engine->source()) && !m_firCancel);
+    if (m_manualBox) m_manualBox->setEnabled(bool(m_engine->source()));
+    m_firEnabled->setEnabled(bool(m_engine->source()));
+    if (m_manualDelay && m_engine->source()) {
+        const double refMHz=(rate>0?rate:m_engine->source()->rfHz())/1e6;
+        if (refMHz>0) {
+            // The basis uses integer delays of 1..64 reference samples.
+            const QSignalBlocker block(m_manualDelay);
+            m_manualDelay->setRange(std::max(0.025,1.0/refMHz),std::min(2.0,64.0/refMHz));
+        }
+    }
+    refreshTapEditor();
+}
+
+void MainWindow::setFirEnabled(bool enabled)
+{
+    const auto source=m_engine->source();
+    if(!source) {refreshFirControls();return;}
+    const QString key=QStringLiteral("video_custom_luma_filters");
+    QString raw=m_settings->value(key).toString();
+    if(raw.isEmpty()) raw=m_settings->profileDefault(key).toString();
+    const auto doc=QJsonDocument::fromJson(raw.toUtf8());
+    if(!raw.isEmpty()&&!doc.isArray()) {
+        m_firQuality->setPlainText(tr("Existing filter list is invalid."));
+        refreshFirControls();return;
+    }
+    QJsonArray list=doc.array();
+    int firCount=0;
+    for(const auto &v:list) {
+        const auto f=v.toObject();
+        if(f.value(QStringLiteral("kind")).toString()==QStringLiteral("Fir") ||
+            f.value(QStringLiteral("type")).toString()==QStringLiteral("fir")) ++firCount;
+    }
+    if(enabled) {
+        // The motor requires exactly one valid FIR when enabled. Create an
+        // exact identity on first enable rather than an invalid empty list.
+        if(firCount==0) list.append(QJsonObject{{QStringLiteral("kind"),QStringLiteral("Fir")},
+            {QStringLiteral("sample_rate_hz"),source->rfHz()},{QStringLiteral("anchor"),0},
+            {QStringLiteral("taps"),QJsonArray{1.0}}});
+        const QString value=QString::fromUtf8(QJsonDocument(list).toJson(QJsonDocument::Compact));
+        auto options=m_settings->changedValues(QStringLiteral("decoder"));
+        options.insert(key,value);
+        options.insert(QStringLiteral("luma_fir_eq"),true);
+        QString error;
+        if(!td::Spec::create(source,m_open.profile,QJsonDocument(options).toJson(QJsonDocument::Compact),&error)) {
+            m_firQuality->setPlainText(error);refreshFirControls();return;
+        }
+        if(firCount==0) m_settings->setValue(key,value);
+    }
+    m_settings->setValue(QStringLiteral("luma_fir_eq"),enabled);
+}
+
+void MainWindow::refreshTapEditor()
+{
+    if(!m_taps) return;
+    const auto source=m_engine->source();
+    m_tapBox->setEnabled(bool(source));
+    const QString key=QStringLiteral("video_custom_luma_filters");
+    QString raw=m_settings->value(key).toString();
+    if(raw.isEmpty()) raw=m_settings->profileDefault(key).toString();
+    if(raw.isEmpty()) raw=QStringLiteral("[]");
+    // Include source rate and profile in the editor identity. Do not
+    // overwrite unapplied edits simply because a picture was re-rendered.
+    const QByteArray seed=QJsonDocument(QJsonArray{m_open.profile,source?source->rfHz():m_open.rfHz,raw}).toJson(QJsonDocument::Compact);
+    if(seed==m_tapSeed) return;
+    m_tapSeed=seed;
+    QJsonObject fir;
+    int firCount=0;
+    for(const auto &v:QJsonDocument::fromJson(raw.toUtf8()).array()) {
+        const auto f=v.toObject();
+        if(f.value(QStringLiteral("kind")).toString()==QStringLiteral("Fir") ||
+            f.value(QStringLiteral("type")).toString()==QStringLiteral("fir")) {fir=f;++firCount;}
+    }
+    QJsonArray taps=fir.value(QStringLiteral("taps")).toArray();
+    const bool existing=firCount==1 && !taps.isEmpty() && taps.size()<=129;
+    if(!existing) taps=QJsonArray{1.0};
+    m_tapLoading=true;
+    m_tapRate->setValue(existing?fir.value(QStringLiteral("sample_rate_hz")).toDouble()/1e6:(source?source->rfHz():m_open.rfHz)/1e6);
+    m_tapCount->setValue(int(taps.size()));
+    m_tapAnchor->setMaximum(int(taps.size())-1);
+    m_tapAnchor->setValue(existing?fir.value(QStringLiteral("anchor")).toInt():0);
+    m_taps->setRowCount(int(taps.size()));
+    double dc=0,l1=0;
+    for(int i=0;i<taps.size();++i) {
+        const double v=taps[i].toDouble();
+        dc+=v;l1+=std::abs(v);
+        m_taps->setItem(i,0,new QTableWidgetItem(QString::number(v,'g',17)));
+    }
+    m_tapLoading=false;
+    m_tapInfo->setText(firCount>1?tr("Multiple FIRs are unsupported; Remove FIR first."):
+        existing?tr("Current B coefficients | DC %1 | L1 %2").arg(dc,0,'g',10).arg(l1,0,'g',10):
+        tr("No FIR in B. Identity shown; Apply to B creates a filter."));
+}
+
+void MainWindow::applyTapEditor()
+{
+    const auto source=m_engine->source();
+    if(!source) return;
+    // Do not race a debounced basis edit with exact coefficient entry.
+    m_manualTimer.stop();
+    const QString key=QStringLiteral("video_custom_luma_filters");
+    QString raw=m_settings->value(key).toString();
+    if(raw.isEmpty()) raw=m_settings->profileDefault(key).toString();
+    QJsonArray list;
+    int firCount=0;
+    const auto existing=QJsonDocument::fromJson(raw.toUtf8());
+    if(!raw.isEmpty()&&!existing.isArray()) {m_tapInfo->setText(tr("Existing filter list is invalid."));return;}
+    QJsonArray taps;
+    double dc=0,l1=0;
+    for(int i=0;i<m_taps->rowCount();++i) {
+        const auto *item=m_taps->item(i,0);
+        bool ok=false;
+        const double v=item?QLocale::c().toDouble(item->text(),&ok):0.0;
+        if(!ok||!std::isfinite(v)) {m_tapInfo->setText(tr("Invalid coefficient at tap %1").arg(i));return;}
+        taps.append(v);dc+=v;l1+=std::abs(v);
+    }
+    if(std::abs(dc-1.0)>1e-6||l1>4.0) {m_tapInfo->setText(tr("Requires DC sum 1 (Normalize DC) and L1 ≤ 4."));return;}
+    const QJsonObject fir{{QStringLiteral("kind"),QStringLiteral("Fir")},
+        {QStringLiteral("sample_rate_hz"),m_tapRate->value()*1e6},
+        {QStringLiteral("anchor"),m_tapAnchor->value()},{QStringLiteral("taps"),taps}};
+    for(const auto &v:existing.array()) {
+        const auto f=v.toObject();
+        if(f.value(QStringLiteral("kind")).toString()==QStringLiteral("Fir") ||
+            f.value(QStringLiteral("type")).toString()==QStringLiteral("fir")) {
+            if(++firCount==1) list.append(fir);
+        } else list.append(v);
+    }
+    if(firCount>1) {m_tapInfo->setText(tr("Multiple FIRs are unsupported; Remove FIR first."));return;}
+    if(firCount==0) list.append(fir);
+    const QString value=QString::fromUtf8(QJsonDocument(list).toJson(QJsonDocument::Compact));
+    auto options=m_settings->changedValues(QStringLiteral("decoder"));
+    options.insert(key,value);
+    options.insert(QStringLiteral("luma_fir_eq"),true);
+    QString error;
+    if(!td::Spec::create(source,m_open.profile,QJsonDocument(options).toJson(QJsonDocument::Compact),&error)) {
+        m_tapInfo->setText(error);return;
+    }
+    resetManualFir();
+    m_manualApplying=true;
+    m_settings->setValue(key,value);
+    m_settings->setValue(QStringLiteral("luma_fir_eq"),true);
+    m_manualApplying=false;
+    m_tapSeed.clear();
+    refreshFirControls();
+    m_firQuality->setPlainText(tr("Exact FIR coefficients applied to B. Original A is unchanged."));
+    m_respecTimer.stop();
+    rebuildSpec();
 }
 
 void MainWindow::resetManualFir()
@@ -2543,7 +2695,7 @@ void MainWindow::resetManualFir()
 void MainWindow::applyManualFir(bool remove)
 {
     m_manualTimer.stop();
-    if (!m_settingsPanel->profileMakerMode() || !m_engine->source() || m_firCancel) return;
+    if (!m_settingsPanel->profileMakerMode() || !m_engine->source()) return;
     const auto current=QJsonDocument(m_settings->changedValues(QStringLiteral("decoder"))).toJson(QJsonDocument::Compact);
     if (remove) m_manualBase=current;
     else if (m_manualBase.isEmpty()) m_manualBase=current;
@@ -2567,47 +2719,9 @@ void MainWindow::applyManualFir(bool remove)
     if (remove) resetManualFir();
     refreshFirControls();
     m_firQuality->setPlainText(remove ? tr("FIR removed from B. A is unchanged.") :
-        tr("Manual preview applied to B. Not validated by Auto FIR; inspect A/B before accepting."));
+        tr("Manual correction applied to B. Inspect the modified picture."));
     m_respecTimer.stop();
     rebuildSpec();
-}
-
-void MainWindow::startFirOptimization()
-{
-    if (m_firCancel) {
-        m_firCancel->trigger();
-        m_autoFir->setText(tr("Cancelling..."));
-        return;
-    }
-    if (!m_engine->source() || !m_engine->spec()) {
-        m_firQuality->setPlainText(tr("Open an RF capture first."));
-        return;
-    }
-    if (m_manualTimer.isActive()) {m_manualTimer.stop();applyManualFir();}
-    m_playback->stop();
-    FirJob job;
-    job.source = m_engine->source();
-    job.profile = m_open.profile;
-    job.options = QJsonDocument(m_settings->changedValues(QStringLiteral("decoder"))).toJson(QJsonDocument::Compact);
-    job.center = m_timeline->playhead();
-    const double seconds = m_firDuration->value();
-    m_firCancel = std::make_shared<td::Cancel>();
-    const auto cancel = m_firCancel;
-    m_firQuality->setPlainText(tr("Analyzing native decoded fields (up to 65 trials)..."));
-    m_autoFir->setText(tr("Cancel Auto FIR"));
-    m_firDuration->setEnabled(false);
-    m_manualBox->setEnabled(false);
-    m_firClock.start();
-    m_firProgress->setRange(0,65);
-    m_firProgress->setValue(0);
-    m_firProgress->show();
-    m_firProgressText->setText(tr("Starting analysis..."));
-    m_firProgressText->show();
-    m_firPoll.start();
-    m_firWatcher.setFuture(QtConcurrent::run([job, seconds, cancel]() mutable {
-        job.result = td::optimizeFir(job.source, job.profile, job.options, job.center, seconds, cancel, &job.error);
-        return job;
-    }));
 }
 
 void MainWindow::editFir()
@@ -2620,7 +2734,7 @@ void MainWindow::editFir()
     dialog.setWindowTitle(tr("FIR coefficients and response"));
     dialog.resize(760, 650);
     auto *layout = new QVBoxLayout(&dialog);
-    auto *hint = new QLabel(tr("Edit the JSON filter list. Create a unity FIR to start; preserve other filters. Frequency and phase describe the FIR alone, not the complete decoder."));
+    auto *hint = new QLabel(tr("Advanced JSON and FIR response. The left panel provides direct numeric editing. Frequency and phase describe the FIR alone, not the complete decoder."));
     hint->setWordWrap(true);
     layout->addWidget(hint);
     auto *editor = new QPlainTextEdit;
@@ -2748,8 +2862,9 @@ void MainWindow::clearBeforeCache()
 
 void MainWindow::resetComparison()
 {
-    if (m_firCancel) m_firCancel->trigger();
     resetManualFir();
+    m_tapSeed.clear();
+    if (m_view) m_view->setComparisonSplit(0.5);
     m_comparisonRebase = true;
     m_beforeSpec.reset();
     m_beforeSource.reset();
@@ -2771,12 +2886,8 @@ bool MainWindow::comparisonChanged() const
 {
     if (!m_beforeSpec || m_beforeSource != m_engine->source())
         return false;
-    const QJsonObject a = QJsonDocument::fromJson(m_beforeSpec->optionsJson()).object();
-    const QJsonObject b = m_settings->changedValues(QStringLiteral("decoder"));
-    for (const QString &key : SettingsPanel::profileMakerKeys())
-        if (a.value(key) != b.value(key))
-            return true;
-    return false;
+    return QJsonDocument::fromJson(m_beforeSpec->optionsJson()).object()
+        != m_settings->changedValues(QStringLiteral("decoder"));
 }
 
 void MainWindow::updateComparisonControls()
@@ -2787,18 +2898,19 @@ void MainWindow::updateComparisonControls()
     const bool changed = open && comparisonChanged();
     const bool ready = comparisonCandidateReady() && m_view->hasComparisonFrame()
         && m_playback->state() == PlaybackController::State::Stopped;
-    m_acceptComparison->setEnabled(changed && ready);
     m_revertComparison->setEnabled(changed);
     if (!open)
-        m_comparisonInfo->setText(tr("A/B: open an RF capture"));
+        m_comparisonInfo->setText(tr("Open an RF capture. A = Original | B = Modified"));
     else if (!m_beforeSpec)
-        m_comparisonInfo->setText(tr("A/B: waiting for initial settings"));
+        m_comparisonInfo->setText(tr("A: preparing original settings. B: current settings."));
     else if (!changed)
-        m_comparisonInfo->setText(tr("A = B: edit a filter to compare"));
+        m_comparisonInfo->setText(tr("A = B: no decoder changes. Edits always affect B."));
     else if (ready)
-        m_comparisonInfo->setText(tr("Drag the divider. Accept B or revert to A."));
+        m_comparisonInfo->setText(tr("A: Original (fixed) | B: Modified (current controls)"));
+    else if (m_playback->state()!=PlaybackController::State::Stopped)
+        m_comparisonInfo->setText(tr("Playing B. Pause for A/B."));
     else
-        m_comparisonInfo->setText(tr("A/B: waiting for aligned pictures"));
+        m_comparisonInfo->setText(tr("B: Modified. Waiting for matching original frame."));
 }
 
 void MainWindow::updateComparison()
@@ -2806,7 +2918,7 @@ void MainWindow::updateComparison()
     if (!m_settingsPanel->profileMakerMode())
         return;
     if (!comparisonCandidateReady()) {
-        m_view->setComparisonStatus(tr("A/B: waiting for updated picture"));
+        m_view->setComparisonStatus(tr("Updating B (last decoded picture shown)"));
         updateComparisonControls();
         return;
     }
@@ -2818,7 +2930,7 @@ void MainWindow::updateComparison()
     }
     if (m_playback->state() != PlaybackController::State::Stopped) {
         // Keep the original asynchronous scaling/playback path while playing.
-        m_view->setComparisonStatus(tr("B - After (pause for A/B)"));
+        m_view->setComparisonStatus(tr("Playing B; pause for A/B"));
         updateComparisonControls();
         return;
     }
@@ -2831,12 +2943,23 @@ void MainWindow::updateComparison()
         return;
     }
     const double rfHz = m_beforeSource->rfHz();
+    // A may finish while B is still being rebuilt and the queued signal is
+    // ignored. Re-read the completed original rather than waiting forever.
+    if (m_beforeEngine->source()==m_beforeSource && m_beforeEngine->spec()==m_beforeSpec
+        && !m_beforeEngine->seekPending()) {
+        const auto frame=m_beforeEngine->currentFrame();
+        const auto image=m_beforeEngine->currentImage();
+        if (VideoView::framesMatch(frame,m_frame,rfHz) && image.size()==m_image.size()) {
+            m_beforeFrame=frame;
+            m_beforeImage=image;
+        }
+    }
     if ((m_beforeFrame == m_frame || VideoView::framesMatch(m_beforeFrame, m_frame, rfHz)) && m_beforeImage.size() == m_image.size()) {
         m_view->setComparisonFrame(m_beforeFrame, m_beforeImage, rfHz);
         updateComparisonControls();
         return;
     }
-    m_view->setComparisonStatus(tr("A/B: decoding before picture..."));
+    m_view->setComparisonStatus(tr("Decoding original A..."));
     if (m_beforeEngine->source() != m_beforeSource || m_beforeEngine->spec() != m_beforeSpec) {
         const VideoParams vp = m_beforeSpec->videoParams();
         const QString corrector = m_settings->flag(QStringLiteral("dropout_in_preview"))
@@ -2853,7 +2976,7 @@ void MainWindow::updateComparison()
         // Seek inside the first field so a shifted field boundary cannot choose its successor.
         m_beforeEngine->seek(m_frame->begin + (m_frame->end - m_frame->begin) / 4);
     } else if (!m_beforeEngine->seekPending() && m_beforeFrame) {
-        m_view->setComparisonStatus(tr("A/B: no matching before frame"));
+        m_view->setComparisonStatus(tr("Original A has no matching frame"));
         updateComparisonControls();
         m_comparisonInfo->setText(tr("A/B: fields do not align; try another position."));
         return;
@@ -2861,34 +2984,23 @@ void MainWindow::updateComparison()
     updateComparisonControls();
 }
 
-void MainWindow::acceptComparison()
-{
-    if (m_firCancel) m_firCancel->trigger();
-    if (!comparisonChanged() || !comparisonCandidateReady() || !m_view->hasComparisonFrame())
-        return;
-    resetManualFir();
-    clearBeforeCache();
-    m_beforeSource = m_engine->source();
-    m_beforeSpec = m_engine->spec();
-    m_comparisonRebase = false;
-    updateComparison();
-}
-
 void MainWindow::revertComparison()
 {
-    if (m_firCancel) m_firCancel->trigger();
     if (!comparisonChanged())
         return;
     resetManualFir();
-    const QJsonObject accepted = QJsonDocument::fromJson(m_beforeSpec->optionsJson()).object();
-    m_comparisonReverting = true;
-    for (const QString &key : SettingsPanel::profileMakerKeys()) {
-        if (accepted.contains(key))
-            m_settings->setValue(key, accepted.value(key));
+    const QJsonObject original = QJsonDocument::fromJson(m_beforeSpec->optionsJson()).object();
+    const auto defs=m_settings->defs();
+    for (const auto &def : defs) {
+        if (def.consumer!=QLatin1String("decoder")) continue;
+        if (original.contains(def.key))
+            m_settings->setValue(def.key,original.value(def.key));
         else
-            m_settings->reset(key);
+            m_settings->reset(def.key);
     }
-    m_comparisonReverting = false;
+    m_view->setComparisonSplit(0.5);
+    refreshFirControls();
+    m_firQuality->setPlainText(tr("B reset to the original decoder settings."));
     m_respecTimer.stop();
     rebuildSpec();
     updateComparison();
@@ -2936,22 +3048,21 @@ void MainWindow::updateScopes()
 
 void MainWindow::onSettingChanged(const QString &key, const QString &consumer)
 {
-    if (m_firCancel && consumer == QLatin1String("decoder")) m_firCancel->trigger();
-    if (consumer == QLatin1String("decoder") && !m_manualApplying) resetManualFir();
+    if (consumer == QLatin1String("decoder") && !m_manualApplying
+        && key != QLatin1String("legacy_chroma_agc")) resetManualFir();
     if (SettingsPanel::isProfileMakerKey(key)) {
         refreshFirControls();
-        if (!m_manualApplying && !m_firCancel && m_firQuality)
-            m_firQuality->setPlainText(tr("Filter settings changed. Auto FIR measurements are not current."));
+        if (!m_manualApplying && m_firQuality)
+            m_firQuality->setPlainText(tr("B settings changed; A is unchanged."));
     }
     if (m_settingsPanel->profileMakerMode() && consumer == QLatin1String("decoder")) {
-        if (!m_comparisonReverting && (m_restoring || m_settings->isApplyingMany()
-            || !SettingsPanel::isProfileMakerKey(key))) {
-            resetComparison();
-        } else {
-            // Keep the accepted spec and image; the edited values only affect B.
-            m_view->setComparisonStatus(tr("A/B: applying settings..."));
-            updateComparisonControls();
-        }
+        // A-only is for inspection. Edits always affect B, so return to
+        // the split when changing a decoder parameter from the A-only view.
+        if (m_view->comparisonSplit()>=1.0) m_view->setComparisonSplit(0.5);
+        // The original specification is immutable until opening a new source,
+        // project or explicitly selecting another tape format/profile.
+        m_view->setComparisonStatus(tr("Updating B (last decoded picture shown)"));
+        updateComparisonControls();
     }
     // The preview's luma-only, 16:9 and black level also set the export's
     // (the default there; it can still be changed in the Export window).
@@ -3040,6 +3151,12 @@ void MainWindow::applySpec(const td::SpecPtr &spec, const QByteArray &options)
     // Decoding stopped (no decoder for the last profile): start again at the playhead.
     const bool restart = !m_engine->spec() && m_engine->source();
     m_engine->setSpec(spec);
+    if (m_comparisonRebase || !m_beforeSpec || m_beforeSource!=m_engine->source()) {
+        clearBeforeCache();
+        m_beforeSource=m_engine->source();
+        m_beforeSpec=spec;
+        m_comparisonRebase=false;
+    }
     updateRenderer();
     if (restart)
         seekTo(m_timeline->playhead());

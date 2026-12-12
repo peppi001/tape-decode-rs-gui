@@ -25,6 +25,7 @@ public:
     void setComparisonStatus(const QString &status);
     bool hasComparisonFrame() const { return !m_beforeImage.isNull(); }
     double comparisonSplit() const { return m_comparisonSplit; }
+    void setComparisonSplit(double fraction);
     static bool framesMatch(const FramePtr &a, const FramePtr &b, double rfHz);
     void setPicture(Picture p);
     void setRange(Range r);
@@ -61,6 +62,8 @@ public:
     int hoveredFrameLine() const { return m_hoverLine; }
 
 signals:
+    void comparisonSplitChanged(double fraction);
+    void comparisonAvailabilityChanged(bool available);
     void frameLineHovered(int frameLine); // 0-based frame line in the full frame
     void frameLineClicked(int frameLine);
     // Clicked while nothing is shown (no capture open): offer to open one.

@@ -204,7 +204,9 @@ void VideoView::setFrame(const FramePtr &frame, const QImage &image, const Video
 {
     m_frame = frame;
     m_image = image;
+    const bool hadComparison=hasComparisonFrame();
     m_beforeImage = QImage();
+    if(hadComparison) emit comparisonAvailabilityChanged(false);
     m_params = params;
     m_layoutDirty = true;
     updateEmptyPanel();
@@ -215,7 +217,9 @@ void VideoView::clearFrame()
 {
     m_frame.reset();
     m_image = QImage();
+    const bool hadComparison=hasComparisonFrame();
     m_beforeImage = QImage();
+    if(hadComparison) emit comparisonAvailabilityChanged(false);
     m_layoutDirty = true;
     updateEmptyPanel();
     update();
@@ -223,7 +227,7 @@ void VideoView::clearFrame()
 
 bool VideoView::framesMatch(const FramePtr &a, const FramePtr &b, double rfHz)
 {
-    if (!a || !b || !a->first || !b->first || !a->second || !b->second)
+    if (!a || !b || !a->first || !b->first || bool(a->second)!=bool(b->second))
         return false;
     // Allow at most one TV line of sync-detection jitter, never a different field.
     const quint64 tolerance = quint64(std::max(0.0, rfHz * 0.000064));
@@ -231,13 +235,24 @@ bool VideoView::framesMatch(const FramePtr &a, const FramePtr &b, double rfHz)
         const quint64 delta = x->fileLoc > y->fileLoc ? x->fileLoc - y->fileLoc : y->fileLoc - x->fileLoc;
         return delta <= tolerance && x->isFirstField == y->isFirstField;
     };
-    return match(a->first, b->first) && match(a->second, b->second);
+    return match(a->first, b->first) && (!a->second || match(a->second, b->second));
+}
+
+void VideoView::setComparisonSplit(double fraction)
+{
+    const double next=std::clamp(fraction,0.0,1.0);
+    if (next==m_comparisonSplit) return;
+    m_comparisonSplit=next;
+    emit comparisonSplitChanged(next);
+    update();
 }
 
 void VideoView::setComparisonEnabled(bool enabled)
 {
     m_comparisonEnabled = enabled;
+    const bool hadComparison=hasComparisonFrame();
     m_beforeImage = QImage();
+    if(hadComparison) emit comparisonAvailabilityChanged(false);
     m_dragComparison = false;
     m_comparisonStatus.clear();
     unsetCursor();
@@ -246,6 +261,7 @@ void VideoView::setComparisonEnabled(bool enabled)
 
 void VideoView::setComparisonFrame(const FramePtr &frame, const QImage &image, double rfHz)
 {
+    const bool hadComparison=hasComparisonFrame();
     if (m_comparisonEnabled && frame && m_frame && !image.isNull() && image.size() == m_image.size()
         && (frame == m_frame || framesMatch(m_frame, frame, rfHz))) {
         m_beforeImage = image;
@@ -253,12 +269,15 @@ void VideoView::setComparisonFrame(const FramePtr &frame, const QImage &image, d
     } else {
         m_beforeImage = QImage();
     }
+    if(hadComparison!=hasComparisonFrame()) emit comparisonAvailabilityChanged(hasComparisonFrame());
     update();
 }
 
 void VideoView::setComparisonStatus(const QString &status)
 {
+    const bool hadComparison=hasComparisonFrame();
     m_beforeImage = QImage();
+    if(hadComparison) emit comparisonAvailabilityChanged(false);
     m_comparisonStatus = status;
     update();
 }
@@ -490,6 +509,10 @@ void VideoView::paintEvent(QPaintEvent *)
             p.setClipRect(QRectF(target.left(), target.top(), x - target.left(), target.height()));
             p.drawImage(target, a);
             p.restore();
+        } else if (m_comparisonEnabled) {
+            // B is the actual current decoded image, never a delayed A or an old scaled B.
+            p.setRenderHint(QPainter::SmoothPixmapTransform,true);
+            p.drawImage(target,img);
         } else if (m_scaledKey == img.cacheKey() && m_scaled.size() == dev.size() && qFuzzyCompare(m_scaled.devicePixelRatio(), dpr)) {
             p.drawImage(target.topLeft(), m_scaled);
         } else {
@@ -551,30 +574,37 @@ void VideoView::paintEvent(QPaintEvent *)
                            QPointF(target.right(), target.top() + (y + 0.5) * sy));
             }
         }
-        // Label the actual comparison only when both images are aligned.
-        if (m_comparisonEnabled && !m_beforeImage.isNull()) {
-            const double x = target.left() + target.width() * m_comparisonSplit;
-            p.setPen(QPen(Qt::white, 1.5));
-            p.drawLine(QPointF(x, target.top()), QPointF(x, target.bottom()));
-            p.setBrush(QColor(32, 32, 32, 220));
-            p.drawEllipse(QPointF(x, target.center().y()), 10, 10);
-            p.drawText(QRectF(x - 10, target.center().y() - 10, 20, 20), Qt::AlignCenter, QStringLiteral("↔"));
-            const QRectF visible = target.intersected(QRectF(rect()));
-            const QString left = tr("A - Before"), right = tr("B - After");
-            const double lw = p.fontMetrics().horizontalAdvance(left) + 12;
-            const double rw = p.fontMetrics().horizontalAdvance(right) + 12;
-            const QRectF l(visible.left() + 6, visible.top() + 30, lw, 22);
-            const QRectF r(visible.right() - rw - 6, visible.top() + 30, rw, 22);
-            p.fillRect(l, QColor(0, 0, 0, 190));
-            p.fillRect(r, QColor(0, 0, 0, 190));
-            p.drawText(l, Qt::AlignCenter, left);
-            p.drawText(r, Qt::AlignCenter, right);
-        } else if (m_comparisonEnabled && !m_comparisonStatus.isEmpty()) {
-            const QRectF visible = target.intersected(QRectF(rect()));
-            const QRectF r(visible.left(), visible.bottom() - 26, visible.width(), 26);
-            p.fillRect(r, QColor(0, 0, 0, 190));
-            p.setPen(Qt::white);
-            p.drawText(r, Qt::AlignCenter, m_comparisonStatus);
+        // Labels describe the actual pixels shown, including endpoint views.
+        if (m_comparisonEnabled) {
+            const QRectF visible=target.intersected(QRectF(rect()));
+            auto badge=[&](const QString &text,bool right,QColor color) {
+                const double w=p.fontMetrics().horizontalAdvance(text)+12;
+                const QRectF r(right?visible.right()-w-6:visible.left()+6,visible.top()+6,w,23);
+                p.fillRect(r,color);
+                p.setPen(Qt::white);
+                p.drawText(r,Qt::AlignCenter,text);
+            };
+            const QColor originalColor(35,55,80,230), modifiedColor(25,110,80,230);
+            if (!m_beforeImage.isNull()) {
+                const double x=target.left()+target.width()*m_comparisonSplit;
+                if (m_comparisonSplit>0.0 && m_comparisonSplit<1.0) {
+                    p.setPen(QPen(Qt::white,1.5));
+                    p.drawLine(QPointF(x,target.top()),QPointF(x,target.bottom()));
+                    p.setBrush(QColor(32,32,32,220));
+                    p.drawEllipse(QPointF(x,target.center().y()),10,10);
+                    p.drawText(QRectF(x-10,target.center().y()-10,20,20),Qt::AlignCenter,QStringLiteral("↔"));
+                }
+                if (m_comparisonSplit>0.0) badge(tr("A - Original"),false,originalColor);
+                if (m_comparisonSplit<1.0) badge(tr("B - Modified"),true,modifiedColor);
+            } else {
+                badge(tr("B - Modified"),true,modifiedColor);
+                if (!m_comparisonStatus.isEmpty()) {
+                    const QRectF r(visible.left(),visible.bottom()-26,visible.width(),26);
+                    p.fillRect(r,QColor(0,0,0,190));
+                    p.setPen(Qt::white);
+                    p.drawText(r,Qt::AlignCenter,m_comparisonStatus);
+                }
+            }
         }
         // Low-confidence badge.
         if (m_frame && m_frame->lowConfidence()) {
@@ -711,7 +741,7 @@ void VideoView::mouseMoveEvent(QMouseEvent *event)
     if (m_dragComparison && (event->buttons() & Qt::LeftButton)) {
         const QRectF t = targetRect(layout().size());
         if (t.width() > 0) {
-            m_comparisonSplit = std::clamp((event->position().x() - t.left()) / t.width(), 0.0, 1.0);
+            setComparisonSplit((event->position().x() - t.left()) / t.width());
             update();
         }
         event->accept();
@@ -777,7 +807,7 @@ void VideoView::mouseReleaseEvent(QMouseEvent *event)
     if (m_dragComparison && event->button() == Qt::LeftButton) {
         const QRectF t = targetRect(layout().size());
         if (t.width() > 0)
-            m_comparisonSplit = std::clamp((event->position().x() - t.left()) / t.width(), 0.0, 1.0);
+            setComparisonSplit((event->position().x() - t.left()) / t.width());
         m_dragComparison = false;
         unsetCursor();
         update();

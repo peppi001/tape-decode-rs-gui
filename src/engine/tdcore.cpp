@@ -240,22 +240,6 @@ QByteArray resolvedProfileJson(const QString &profile, const QByteArray &options
     return out;
 }
 
-QByteArray optimizeFir(const SourcePtr &source, const QString &profile, const QByteArray &options,
-                       quint64 center, double seconds, const CancelPtr &cancel, QString *error)
-{
-    char *err = nullptr;
-    auto out = takeBytes(td_fir_optimize(source->handle(), profile.toUtf8().constData(), options.constData(),
-                                         center, seconds, cancel ? cancel->handle() : nullptr, &err));
-    const QString message = takeString(err);
-    if (error) *error = message;
-    return out;
-}
-
-QByteArray firProgress(const CancelPtr &cancel)
-{
-    return cancel ? takeBytes(td_fir_progress(cancel->handle())) : QByteArray();
-}
-
 QByteArray adjustFir(const SourcePtr &source, const QString &profile, const QByteArray &options,
                      double delay, double even, double odd, bool remove, QString *error)
 {

@@ -833,46 +833,35 @@ TDGUI_SAMPLE_DIR=/data/samples xvfb-run -a tape-decode-gui --selftest
 
 ## Profile Maker (fork)
 
-The existing left settings dock starts in **Profile Maker** mode; the source,
-preview and timeline are unchanged. Only the FIR switch, custom luma filters
-and legacy chroma AGC are shown. Select **All Settings** for the full decoder.
-Existing hidden values are not reset. Presets can be saved using the original
-preset mechanism (including the Save Preset As button).
+The existing left settings dock starts in Profile Maker mode. The source, preview
+and timeline are unchanged. All Settings restores the full decoder controls.
 
-A is the last accepted decoder specification and B is the edited one. A stays
-fixed across successive filter edits. Accept B adopts the applied B settings;
-Revert to A restores only the three fork-related settings. Opening another
-capture, applying a preset or tape profile, or returning from All Settings
-establishes a new baseline. A and B share the same rendering options.
-Drag the vertical line in the existing preview to compare. For playback, B
-plays normally; pause or step to compare at the current position. If the RF
-field positions/parities do not match, no split is shown. Screenshots and
-exports still use B. Auto FIR optimization is not integrated in this change.
+A (Original) is the immutable starting decoder specification of the opened capture,
+project or selected tape profile. B (Modified) is always the current decoder
+settings. Opening another capture/project or choosing a different tape profile
+establishes a new original. Filter edits, loading a preset within the same capture
+and changing panel modes do not replace A. Reset B to original restores decoder
+settings, not the capture, audio or timeline. A and B share the rendering options.
+Select A Original, Split or B Modified, or drag the split line. Editing from
+A-only returns to Split. The checked button follows the actual visible picture. During playback only B is displayed.
+When original fields cannot be aligned, B is labelled as such; an unrelated picture
+is never presented as A. Screenshots and exports still use B.
 
-### Auto FIR (alpha.5)
+### Manual FIR tuning
 
-Select a representative section with distinct edges and textures. Auto FIR uses native
-Rust decode sessions for a bounded window around the playhead, preserving the current
-AGC and other options. The original alpha.5 search and hard detail/edge gates (with non-empty validation fields required) run on
-actual decoded luma, with no external decoder or temporary TBC files. A cancelled or
-rejected search does not change settings. Successful optimization updates B only.
-The quality panel reports edge-score improvements, coherent-detail and edge retention,
-pre/post-edge residual RMS and an estimate of noise on edge plateaus. These are local
-measurements, not proof of overall tape quality. Edit FIR / response shows the FIR's
-frequency response, wrapped phase and impulse response. Export Profile JSON saves the
-flattened tape profile; Save Preset As retains all GUI options. CLI switches are separate.
+Auto FIR is removed from the GUI and native search entry points. The existing
+manual delay, amplitude and phase controls remain live (amplitude and phase
+range ±25%; the native FIR energy limit still applies). Use B as adjustment base
+to accumulate corrections at different delays without changing original A.
+Enable FIR creates a unity filter if none exists. The decoder supports exactly one
+active FIR. The direct coefficient editor exposes the reference sample rate (2–1000
+MHz), tap count (1–129), anchor index and every coefficient. Use Normalize DC to
+adjust the anchor coefficient so the sum is one. Apply to B validates the complete
+filter using the actual decoder constructor and applies it atomically; the absolute
+sum must not exceed four. Raw edits are not auto-applied while incomplete. Other
+luma filters are preserved. Response/advanced JSON remains available for plotting
+the FIR. Export Profile JSON saves the flattened profile, Save Preset As retains
+GUI options. CLI switches are separate.
 
-### Direct filter tuning and progress
-
-The focused left pane contains the FIR and legacy AGC switches, a coefficient count,
-and three manual controls (physical delay in microseconds, symmetric amplitude and
-antisymmetric phase correction in percent of the basis coefficient). Changes are
-coalesced for 250 ms and replace the correction on a frozen B seed, rather than
-accumulating once per spin-box event. Amplitude and phase also have sliders. Use B as adjustment base commits the current
-B to the *manual seed only*; Accept B still controls the A/B comparison. Remove FIR
-preserves non-FIR filters. Manual changes are bounded and decoder-validated but not
-subjected to the automatic quality gate; inspect before accepting. Auto FIR shows
-live trial counts, rejection reasons, elapsed time and the best accepted improvements.
-Pop-up tooltips are disabled by default (View > Show pop-up tooltips restores them).
-The optional Help button opens a fixed-height scrollable explanation area. The filter
-controls scroll with the existing left panel; the source, preview and timeline remain.
+Tooltips remain disabled by default; View > Show pop-up tooltips restores them.
+The optional Help button opens a fixed-height scrollable explanation area.
