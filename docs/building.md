@@ -101,7 +101,8 @@ Extract the entire archive into a writable directory and run `tape-decode-gui.ex
 Temporary frame caches still default to the system temporary directory; project and export
 files use their normal user-selected locations. No MSYS2, Qt, or FFmpeg installation is
 required on the target machine. The package script smoke-tests the extracted ZIP with a
-restricted PATH. Omit `-PortableOnly` to additionally create the NSIS installer.
+restricted PATH, bundles Qt's offscreen platform plugin, and requires the GUI to
+complete its startup self-test and write an INI file beside the executable. Omit `-PortableOnly` to additionally create the NSIS installer.
 
 `-Arch arm64` does the same with CLANGARM64 on Windows 11 on Arm. `-SkipTests`, `-SkipBuild`, `-Ffmpeg <path>`
 and `-Makensis <path>` are the counterparts of the options above. The installer

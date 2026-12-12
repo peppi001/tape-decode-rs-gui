@@ -1,6 +1,8 @@
 #include <QApplication>
 #include <QIcon>
 #include <QCommandLineParser>
+#include <QCommandLineOption>
+#include <QSettings>
 #include <QTimer>
 #include <QWidget>
 
@@ -101,7 +103,16 @@ int main(int argc, char *argv[])
     App app(argc, argv);
     QApplication::setApplicationName(QStringLiteral("tape-decode-gui"));
     QApplication::setOrganizationName(QStringLiteral("tape-decode-gui"));
+    const bool portableSmokeTest = app.arguments().contains(QStringLiteral("--portable-smoke-test"));
+    if (portableSmokeTest && !portable::enabled()) {
+        fprintf(stderr, "Portable smoke test requires portable.mode beside the executable.\n");
+        return 2;
+    }
     if (!portable::configure()) {
+        if (portableSmokeTest) {
+            fprintf(stderr, "Portable configuration failed in %s\n", qPrintable(portable::root()));
+            return 3;
+        }
         QMessageBox::critical(nullptr, QStringLiteral("Portable mode"),
                               QStringLiteral("Extract the portable package to a writable folder."));
         return 1;
@@ -129,12 +140,30 @@ int main(int argc, char *argv[])
     parser.addHelpOption();
     parser.addVersionOption();
     script::addOptions(parser);
+    parser.addOption(QCommandLineOption(QStringLiteral("portable-smoke-test"), QStringLiteral("Verify portable GUI startup and settings, then exit.")));
     parser.addPositionalArgument(QStringLiteral("file"), QStringLiteral("RF capture to open."), QStringLiteral("[file]"));
     parser.process(app);
 
     MainWindow window;
     window.resize(1600, 950);
     window.show();
+
+    if (portableSmokeTest) {
+        // Only succeed after the actual main window has been constructed and
+        // the GUI event loop is running. Write through ordinary QSettings.
+        QTimer::singleShot(0, &window, [&window] {
+            QSettings settings;
+            settings.setValue(QStringLiteral("portable/smokeTest"), true);
+            settings.sync();
+            fprintf(stderr, "Portable smoke test settings: %s\n", qPrintable(settings.fileName()));
+            const bool ok = window.isVisible() && settings.status() == QSettings::NoError
+                            && settings.format() == QSettings::IniFormat;
+            fprintf(stderr, "Portable smoke test: %s\n", ok ? "passed" : "failed");
+            fflush(stderr);
+            QApplication::exit(ok ? 0 : 4);
+        });
+        return app.exec();
+    }
 
     if (script::wanted(parser)) {
         int code = -1;

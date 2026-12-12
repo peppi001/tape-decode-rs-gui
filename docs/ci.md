@@ -5,6 +5,9 @@ New automatic pushes supersede previous automatic builds in the same branch; man
 Windows CTest uses verbose live output and a default 180-second timeout per test. Existing explicit
 300-second timeouts for longer tests remain unchanged; `test_chromarenderer` has an explicit 180-second
 limit and prints serial/configuration, worker-round and comparison progress. A timeout fails CI normally.
+The extracted Windows ZIP is tested with a restricted PATH using the bundled offscreen Qt plugin.
+The GUI must complete its startup and write portable INI settings within 60 seconds; diagnostic
+output is printed even on failure. A running but blocked process is not considered a success.
 
 `build.yml` runs the same scripts as a local build ([building.md](building.md)), so a local run does the same thing;
 the YAML only picks the runners, restores and saves the caches, and passes the installers on:

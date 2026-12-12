@@ -200,6 +200,15 @@ $env:PATH = "$envBin;$env:PATH"
 $deployMode = if ($Config -eq 'Debug') { '--debug' } else { '--release' }
 Run $deployqt @($deployMode, '--no-translations', '--dir', $stage, (Join-Path $stage 'tape-decode-gui.exe'))
 
+# windeployqt normally ships qwindows only. The portable smoke test uses
+# offscreen on the headless runner; deploy it before walking DLL imports.
+$offscreen = Join-Path $envBin '..\share\qt6\plugins\platforms\qoffscreen.dll'
+if (-not (Test-Path -LiteralPath $offscreen -PathType Leaf)) {
+    throw "Qt offscreen platform plugin not found: $offscreen"
+}
+Copy-Item -LiteralPath $offscreen -Destination (Join-Path $stage 'platforms\qoffscreen.dll') -Force
+Write-Host "Deployed Qt offscreen platform plugin: $offscreen"
+
 # MSYS2 runtime DLLs: every DLL imported by something in the stage that is not in the stage
 # yet but is in the toolchain's bin folder (Windows' own DLLs are not, and are left alone).
 $objdump = @('objdump.exe', 'llvm-objdump.exe') | ForEach-Object { Join-Path $envBin $_ } |
@@ -228,7 +237,7 @@ while ($queue.Count -gt 0) {
 }
 Write-Host "copied $copied MSYS2 runtime DLLs"
 # the plugins that load at run time: Qt SQLite driver and a platform plugin must be there
-foreach ($need in 'platforms\qwindows.dll', 'sqldrivers\qsqlite.dll') {
+foreach ($need in 'platforms\qwindows.dll', 'platforms\qoffscreen.dll', 'sqldrivers\qsqlite.dll') {
     if (-not (Test-Path (Join-Path $stage $need))) { throw "$need missing from the stage (windeployqt did not deploy it)" }
 }
 
@@ -262,29 +271,57 @@ Write-Host "Portable ZIP: $zip"
 Write-Host "sha256: $(Get-Sha256Lower $zip)"
 
 # Smoke test the actual archive, with no build-tool directories on PATH.
+# Require a positive completion signal from the GUI, not merely a live process.
 $smoke = Join-Path ([IO.Path]::GetTempPath()) ("tdgui-portable-" + [guid]::NewGuid().ToString('N'))
 $oldPath = $env:PATH
 $oldQtPlatform = $env:QT_QPA_PLATFORM
+$oldQtDebug = $env:QT_DEBUG_PLUGINS
+$oldQtStderr = $env:QT_FORCE_STDERR_LOGGING
+$stdout = Join-Path $smoke 'smoke-stdout.log'
+$stderr = Join-Path $smoke 'smoke-stderr.log'
 $proc = $null
 try {
     [IO.Compression.ZipFile]::ExtractToDirectory($zip, $smoke)
+    foreach ($required in 'portable.mode', 'tape-decode-gui.exe', 'ffmpeg.exe', 'platforms\qwindows.dll', 'platforms\qoffscreen.dll', 'sqldrivers\qsqlite.dll') {
+        if (-not (Test-Path -LiteralPath (Join-Path $smoke $required) -PathType Leaf)) {
+            throw "Portable ZIP is missing $required"
+        }
+    }
     $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
     Run (Join-Path $smoke 'ffmpeg.exe') @('-version')
     $env:QT_QPA_PLATFORM = 'offscreen'
-    $proc = Start-Process -FilePath (Join-Path $smoke 'tape-decode-gui.exe') -WorkingDirectory $smoke -PassThru
-    if ($proc.WaitForExit(5000)) { throw "Portable GUI exited during startup (exit code $($proc.ExitCode))" }
-    foreach ($folder in 'config', 'profiles') {
-        if (-not (Test-Path (Join-Path $smoke $folder) -PathType Container)) { throw "Portable GUI did not create $folder" }
+    $env:QT_DEBUG_PLUGINS = '1'
+    $env:QT_FORCE_STDERR_LOGGING = '1'
+    $proc = Start-Process -FilePath (Join-Path $smoke 'tape-decode-gui.exe') -ArgumentList '--portable-smoke-test' -WorkingDirectory $smoke -RedirectStandardOutput $stdout -RedirectStandardError $stderr -PassThru
+    if (-not $proc.WaitForExit(60000)) {
+        throw 'Portable GUI did not complete its startup self-test within 60 seconds'
     }
-    Write-Host 'Portable startup smoke test passed'
+    if ($proc.ExitCode -ne 0) {
+        throw "Portable GUI startup self-test failed (exit code $($proc.ExitCode))"
+    }
+    foreach ($folder in 'config', 'profiles') {
+        if (-not (Test-Path -LiteralPath (Join-Path $smoke $folder) -PathType Container)) { throw "Portable GUI did not create $folder" }
+    }
+    $ini = Join-Path $smoke 'config\tape-decode-gui\tape-decode-gui.ini'
+    if (-not (Test-Path -LiteralPath $ini -PathType Leaf)) { throw "Portable settings file missing: $ini" }
+    if (-not (Select-String -LiteralPath $ini -Pattern '^smokeTest=true$' -Quiet)) { throw 'Portable startup settings write was not verified' }
+    Write-Host 'Portable startup smoke test passed (GUI event loop, local INI and profile directory)'
 } finally {
     if ($proc) {
         if (-not $proc.HasExited) { $proc.Kill(); $proc.WaitForExit() }
         $proc.Dispose()
     }
+    foreach ($log in $stdout, $stderr) {
+        if (Test-Path -LiteralPath $log) {
+            Write-Host "`n== $(Split-Path -Leaf $log)"
+            Get-Content -LiteralPath $log
+        }
+    }
     $env:PATH = $oldPath
     $env:QT_QPA_PLATFORM = $oldQtPlatform
-    if (Test-Path $smoke) { Remove-Item -LiteralPath $smoke -Recurse -Force }
+    $env:QT_DEBUG_PLUGINS = $oldQtDebug
+    $env:QT_FORCE_STDERR_LOGGING = $oldQtStderr
+    if (Test-Path -LiteralPath $smoke) { Remove-Item -LiteralPath $smoke -Recurse -Force }
 }
 if ($PortableOnly) { return }
 
