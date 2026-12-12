@@ -1,0 +1,85 @@
+#include <QtTest>
+#include <QLabel>
+#include "settings/settingspanel.h"
+#include "widgets/videoview.h"
+
+namespace {
+FramePtr makeFrame(quint64 begin, bool first = true)
+{
+    auto a = std::make_shared<FieldData>();
+    auto b = std::make_shared<FieldData>();
+    a->fileLoc = begin;
+    a->isFirstField = first;
+    b->fileLoc = begin + 800000;
+    b->isFirstField = !first;
+    auto f = std::make_shared<Frame>();
+    f->first = a;
+    f->second = b;
+    f->begin = begin;
+    f->end = begin + 1600000;
+    return f;
+}
+}
+
+class ProfileComparisonTest : public QObject
+{
+    Q_OBJECT
+private slots:
+    void frameAlignment()
+    {
+        const FramePtr a = makeFrame(4000000);
+        QVERIFY(VideoView::framesMatch(a, makeFrame(4000200), 40e6));
+        QVERIFY(!VideoView::framesMatch(a, makeFrame(5600000), 40e6));
+        QVERIFY(!VideoView::framesMatch(a, makeFrame(4000000, false), 40e6));
+        QVERIFY(!VideoView::framesMatch(a, {}, 40e6));
+    }
+
+    void comparisonView()
+    {
+        VideoView view;
+        view.resize(320, 200);
+        view.setAspectCorrection(false);
+        view.setShowDropouts(false);
+        view.setComparisonEnabled(true);
+        view.show();
+        QImage a(320, 200, QImage::Format_RGB32), b(320, 200, QImage::Format_RGB32);
+        a.fill(Qt::red);
+        b.fill(Qt::blue);
+        auto frame = makeFrame(4000000);
+        view.setFrame(frame, b, VideoParams{});
+        view.setComparisonFrame(makeFrame(5600000), a, 40e6);
+        QVERIFY(!view.hasComparisonFrame());
+        view.setComparisonFrame(frame, a, 40e6);
+        QVERIFY(view.hasComparisonFrame());
+        QImage shown = view.grab().toImage();
+        QCOMPARE(shown.pixelColor(shown.width()/4, shown.height()*3/4), QColor(Qt::red));
+        QCOMPARE(shown.pixelColor(shown.width()*3/4, shown.height()*3/4), QColor(Qt::blue));
+        QTest::mousePress(&view, Qt::LeftButton, Qt::NoModifier, QPoint(160, 100));
+        QTest::mouseRelease(&view, Qt::LeftButton, Qt::NoModifier, QPoint(240, 100));
+        QVERIFY(view.comparisonSplit() > 0.7);
+        view.setFrame(makeFrame(5600000), b, VideoParams{});
+        QVERIFY(!view.hasComparisonFrame());
+        view.setComparisonEnabled(false);
+    }
+
+    void filterPanel()
+    {
+        SettingsModel model;
+        model.loadBuiltinSchemas();
+        SettingsPanel panel(&model);
+        model.setValue(QStringLiteral("sharpness"), 20);
+        panel.setProfileMakerMode(true);
+        QVERIFY(panel.profileMakerMode());
+        for (auto *label : panel.findChildren<QLabel *>()) {
+            const QString key = label->property("tdgui_key").toString();
+            if (!key.isEmpty() && !SettingsPanel::isProfileMakerKey(key))
+                QVERIFY(label->isHidden());
+        }
+        QCOMPARE(model.value(QStringLiteral("sharpness")).toInt(), 20);
+        panel.setProfileMakerMode(false);
+        QVERIFY(!panel.profileMakerMode());
+        QCOMPARE(model.value(QStringLiteral("sharpness")).toInt(), 20);
+    }
+};
+QTEST_MAIN(ProfileComparisonTest)
+#include "test_profilecomparison.moc"

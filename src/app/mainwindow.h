@@ -33,6 +33,7 @@ class QActionGroup;
 class QAction;
 class QToolBar;
 class QToolButton;
+class QPushButton;
 class QMenu;
 class QDockWidget;
 class QTabWidget;
@@ -130,6 +131,14 @@ private:
     // Drops the shown frame (the capture stays open): the next decoded frame,
     // or the "No valid fields" message, takes its place.
     void clearPicture();
+    void resetComparison();
+    void updateComparison();
+    void acceptComparison();
+    void revertComparison();
+    void clearBeforeCache();
+    void updateComparisonControls();
+    bool comparisonCandidateReady() const;
+    bool comparisonChanged() const;
     void updateTimeLabel();
     void requestSeek(quint64 sample);
     void updateScopes();
@@ -197,6 +206,17 @@ private:
     void copyFrame();
 
     PreviewEngine *m_engine = nullptr;
+    PreviewEngine *m_beforeEngine = nullptr;
+    td::SourcePtr m_beforeSource;
+    td::SpecPtr m_beforeSpec;
+    FramePtr m_beforeFrame;
+    QImage m_beforeImage;
+    FramePtr m_beforeRequestedFor;
+    QPushButton *m_acceptComparison = nullptr;
+    QPushButton *m_revertComparison = nullptr;
+    QLabel *m_comparisonInfo = nullptr;
+    bool m_comparisonRebase = true;
+    bool m_comparisonReverting = false;
     AudioEngine *m_audio = nullptr;
     PlaybackController *m_playback = nullptr;
     AudioWaveform *m_wave = nullptr;

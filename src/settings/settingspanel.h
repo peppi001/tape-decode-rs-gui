@@ -13,6 +13,7 @@
 #include "settings/rowlayout.h"
 #include "settings/settingsmodel.h"
 
+class QComboBox;
 class QGridLayout;
 class QLabel;
 class QMenu;
@@ -34,6 +35,16 @@ public:
     // An icon button at the end of the filter row (e.g. Reset All to Defaults).
     void addFilterAction(QAction *action);
     void rebuild();
+    void setProfileMakerMode(bool enabled);
+    bool profileMakerMode() const { return m_profileMakerMode; }
+    void setProfileMakerActions(QWidget *actions);
+    static bool isProfileMakerKey(const QString &key);
+    static QStringList profileMakerKeys();
+
+signals:
+    void profileMakerModeChanged(bool enabled);
+
+public:
     // Expand a settings group and scroll to it (e.g. "framing"); clears the filter.
     void revealGroup(const QString &group);
     // Whether a capture is open (the Source section says what applies when not).
@@ -75,6 +86,10 @@ private:
     void setRowVisible(const Row &row, bool visible);
 
     SettingsModel *m_model;
+    QComboBox *m_mode = nullptr;
+    QWidget *m_profileActions = nullptr;
+    QList<QWidget *> m_allModeActions;
+    bool m_profileMakerMode = false;
     QWidget *m_inner = nullptr;
     QVBoxLayout *m_groupsLayout = nullptr;
     QVBoxLayout *m_headerLayout = nullptr;

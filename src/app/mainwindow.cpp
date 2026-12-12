@@ -232,6 +232,8 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent)
         if (d->isFloating())
             d->setFloating(false);
     updateWindowTitle();
+    // The full decoder remains available in the original dock.
+    m_settingsPanel->setProfileMakerMode(true);
 }
 
 MainWindow::~MainWindow()
@@ -272,6 +274,62 @@ void MainWindow::buildUi()
     m_settings = new SettingsModel(this);
     m_settings->loadBuiltinSchemas();
     m_settingsPanel = new SettingsPanel(m_settings);
+    m_beforeEngine = new PreviewEngine(this);
+    m_beforeEngine->setDecodeThreads(1);
+    m_beforeEngine->setBufferSeconds(0);
+    PreviewEngine::CacheConfig beforeCache;
+    beforeCache.ramLimitBytes = qint64(128) << 20;
+    m_beforeEngine->setCacheConfig(beforeCache);
+    auto *abActions = new QWidget;
+    auto *abLayout = new QVBoxLayout(abActions);
+    abLayout->setContentsMargins(6, 4, 6, 4);
+    m_comparisonInfo = new QLabel(tr("A/B: open an RF capture"));
+    m_comparisonInfo->setWordWrap(true);
+    abLayout->addWidget(m_comparisonInfo);
+    auto *abRow = new QHBoxLayout;
+    m_acceptComparison = new QPushButton(tr("Accept B"));
+    m_acceptComparison->setObjectName(QStringLiteral("acceptComparison"));
+    m_revertComparison = new QPushButton(tr("Revert to A"));
+    m_revertComparison->setObjectName(QStringLiteral("revertComparison"));
+    m_acceptComparison->setEnabled(false);
+    m_revertComparison->setEnabled(false);
+    abRow->addWidget(m_acceptComparison);
+    abRow->addWidget(m_revertComparison);
+    abLayout->addLayout(abRow);
+    auto *saveProfile = new QPushButton(tr("Save Preset As..."));
+    abLayout->addWidget(saveProfile);
+    connect(saveProfile, &QPushButton::clicked, this, [this] { m_presets->savePresetAs(); });
+    m_settingsPanel->setProfileMakerActions(abActions);
+    connect(m_acceptComparison, &QPushButton::clicked, this, &MainWindow::acceptComparison);
+    connect(m_revertComparison, &QPushButton::clicked, this, &MainWindow::revertComparison);
+    connect(m_settingsPanel, &SettingsPanel::profileMakerModeChanged, this, [this](bool on) {
+        m_view->setComparisonEnabled(on);
+        resetComparison();
+        updateComparison();
+    });
+    connect(m_beforeEngine, &PreviewEngine::frameChanged, this, [this](const FramePtr &frame, const QImage &image) {
+        if (!m_settingsPanel->profileMakerMode() || m_beforeEngine->seekPending()
+            || m_beforeEngine->source() != m_beforeSource || m_beforeEngine->spec() != m_beforeSpec
+            || frame != m_beforeEngine->currentFrame() || image.cacheKey() != m_beforeEngine->currentImage().cacheKey()
+            || !m_beforeRequestedFor || !comparisonCandidateReady())
+            return;
+        m_beforeFrame = frame;
+        m_beforeImage = image;
+        updateComparison();
+    });
+    connect(m_beforeEngine, &PreviewEngine::errorOccurred, this, [this](const QString &error) {
+        if (m_settingsPanel->profileMakerMode() && m_beforeRequestedFor) {
+            m_view->setComparisonStatus(tr("A/B: before decode failed"));
+            m_comparisonInfo->setText(tr("A/B: %1").arg(error));
+            m_acceptComparison->setEnabled(false);
+        }
+    });
+    connect(m_beforeEngine, &PreviewEngine::searchGaveUp, this, [this](quint64, quint64) {
+        if (m_settingsPanel->profileMakerMode() && m_beforeRequestedFor) {
+            m_view->setComparisonStatus(tr("A/B: no matching before frame"));
+            m_acceptComparison->setEnabled(false);
+        }
+    });
     // The Source panel (capture file, format, rate, tape profile; audio) above the settings.
     m_sourcePanel = new SourcePanel;
     m_offsetMs = m_sourcePanel->offsetBox();
@@ -342,6 +400,8 @@ void MainWindow::buildUi()
         if (job.source != m_engine->source() || job.profile != m_open.profile)
             return; // another capture or profile meanwhile
         if (!job.spec) {
+            m_view->setComparisonStatus(tr("A/B: invalid settings - revert to A"));
+            updateComparisonControls();
             reportError(tr("Invalid decoder settings: %1").arg(job.error));
             if (m_engine->spec() && m_engine->spec()->profile() != job.profile) {
                 // No decoder for the new tape profile: stop decoding with the
@@ -761,6 +821,7 @@ void MainWindow::buildMenus()
         m_playClock.restart();
         m_playText = st == PlaybackController::State::Playing ? tr("Playing") : QString();
         m_bufferingText = st == PlaybackController::State::Buffering ? tr("Buffering") : QString();
+        updateComparison();
         m_playState->setToolTip(QString());
         updateTimeLabel(); // (refreshes the frame text and the status)
         updatePlayRate();
@@ -810,6 +871,8 @@ void MainWindow::buildMenus()
         RenderSettings s = m_engine->renderSettings();
         s.source = RenderSettings::Source(i);
         m_engine->setRenderSettings(s);
+        clearBeforeCache();
+        updateComparison();
         watchPendingFrame();
     });
     m_sourceGroup->actions()[1]->setToolTip(tr("The luma plane only (composite formats: the composite signal)"));
@@ -1152,6 +1215,7 @@ void MainWindow::selectProfile(const QString &key)
         return;
     }
     m_open.profile = key;
+    resetComparison();
     QSettings().setValue(QStringLiteral("profile/tape"), key);
     m_sourcePanel->setTapeProfile(key);
     m_presets->setTapeProfile(key);
@@ -1306,12 +1370,14 @@ void MainWindow::closeCapture()
     if (autoSaveEnabled() && !m_projectPath.isEmpty())
         saveProject(m_projectPath);
     m_playback->stop();
+    resetComparison();
     m_engine->setInput(nullptr, nullptr);
     m_audio->clearTracks();
     m_frame.reset();
     m_image = QImage();
     m_view->clearFrame();
     m_view->setMessage(QString());
+    updateComparisonControls();
     m_timeline->setLength(0, m_open.rfHz);
     m_timeline->setFrameSpan(0, 0);
     m_projectPath.clear();
@@ -1940,7 +2006,13 @@ bool MainWindow::openCapture(const OpenRequest &request, QString *error, bool re
     m_frame.reset();
     m_view->clearFrame();
     m_view->setMessage(QString());
+    resetComparison();
     m_engine->setInput(source, spec);
+    if (m_settingsPanel->profileMakerMode()) {
+        m_beforeSource = source;
+        m_beforeSpec = spec;
+        m_comparisonRebase = false;
+    }
     updateRenderer();
     m_timeline->setLength(source->lengthSamples(), request.rfHz);
     const VideoParams p = spec->videoParams();
@@ -2053,6 +2125,7 @@ bool MainWindow::openProject(const QString &path, QString *error)
 
 void MainWindow::applyProjectState(const Project &p)
 {
+    resetComparison();
     m_restoring = true;
     if (m_settings->allValues() != p.settings) {
         m_settings->resetAll();
@@ -2130,6 +2203,7 @@ void MainWindow::onFrame(const FramePtr &frame, const QImage &image)
     m_frame = frame;
     m_view->setFrame(frame, image, previewParams());
     m_image = image;
+    updateComparison();
     for (QAction *a : std::as_const(m_frameActions))
         a->setEnabled(!image.isNull());
     // Scopes follow playback at up to ~15 Hz (the last frame always shows).
@@ -2207,6 +2281,156 @@ void MainWindow::clearPicture()
     updateScopes();
 }
 
+void MainWindow::clearBeforeCache()
+{
+    m_beforeFrame.reset();
+    m_beforeImage = QImage();
+    m_beforeRequestedFor.reset();
+    if (m_beforeEngine && m_beforeEngine->source())
+        m_beforeEngine->setInput(nullptr, nullptr);
+    if (m_view)
+        m_view->setComparisonStatus(tr("A/B: waiting for aligned pictures"));
+}
+
+void MainWindow::resetComparison()
+{
+    m_comparisonRebase = true;
+    m_beforeSpec.reset();
+    m_beforeSource.reset();
+    clearBeforeCache();
+    updateComparisonControls();
+}
+
+bool MainWindow::comparisonCandidateReady() const
+{
+    return m_settingsPanel->profileMakerMode() && m_engine->source() && m_engine->spec()
+        && m_engine->spec()->profile() == m_open.profile
+        && QJsonDocument::fromJson(m_engine->spec()->optionsJson()).object()
+               == m_settings->changedValues(QStringLiteral("decoder"))
+        && !m_engine->seekPending() && m_frame && m_frame == m_engine->currentFrame()
+        && !m_image.isNull() && m_image.cacheKey() == m_engine->currentImage().cacheKey();
+}
+
+bool MainWindow::comparisonChanged() const
+{
+    if (!m_beforeSpec || m_beforeSource != m_engine->source())
+        return false;
+    const QJsonObject a = QJsonDocument::fromJson(m_beforeSpec->optionsJson()).object();
+    const QJsonObject b = m_settings->changedValues(QStringLiteral("decoder"));
+    for (const QString &key : SettingsPanel::profileMakerKeys())
+        if (a.value(key) != b.value(key))
+            return true;
+    return false;
+}
+
+void MainWindow::updateComparisonControls()
+{
+    if (!m_comparisonInfo)
+        return;
+    const bool open = m_settingsPanel->profileMakerMode() && bool(m_engine->source());
+    const bool changed = open && comparisonChanged();
+    const bool ready = comparisonCandidateReady() && m_view->hasComparisonFrame()
+        && m_playback->state() == PlaybackController::State::Stopped;
+    m_acceptComparison->setEnabled(changed && ready);
+    m_revertComparison->setEnabled(changed);
+    if (!open)
+        m_comparisonInfo->setText(tr("A/B: open an RF capture"));
+    else if (!m_beforeSpec)
+        m_comparisonInfo->setText(tr("A/B: waiting for initial settings"));
+    else if (!changed)
+        m_comparisonInfo->setText(tr("A = B: edit a filter to compare"));
+    else if (ready)
+        m_comparisonInfo->setText(tr("Drag the divider. Accept B or revert to A."));
+    else
+        m_comparisonInfo->setText(tr("A/B: waiting for aligned pictures"));
+}
+
+void MainWindow::updateComparison()
+{
+    if (!m_settingsPanel->profileMakerMode())
+        return;
+    if (!comparisonCandidateReady()) {
+        m_view->setComparisonStatus(tr("A/B: waiting for updated picture"));
+        updateComparisonControls();
+        return;
+    }
+    if (m_comparisonRebase || !m_beforeSpec || m_beforeSource != m_engine->source()) {
+        clearBeforeCache();
+        m_beforeSource = m_engine->source();
+        m_beforeSpec = m_engine->spec();
+        m_comparisonRebase = false;
+    }
+    if (m_playback->state() != PlaybackController::State::Stopped) {
+        // Keep the original asynchronous scaling/playback path while playing.
+        m_view->setComparisonStatus(tr("B - After (pause for A/B)"));
+        updateComparisonControls();
+        return;
+    }
+    if (!comparisonChanged()) {
+        // A and B have identical settings, so do not decode a second copy.
+        m_beforeFrame = m_frame;
+        m_beforeImage = m_image;
+        m_view->setComparisonFrame(m_frame, m_image, m_beforeSource->rfHz());
+        updateComparisonControls();
+        return;
+    }
+    const double rfHz = m_beforeSource->rfHz();
+    if (VideoView::framesMatch(m_beforeFrame, m_frame, rfHz) && m_beforeImage.size() == m_image.size()) {
+        m_view->setComparisonFrame(m_beforeFrame, m_beforeImage, rfHz);
+        updateComparisonControls();
+        return;
+    }
+    m_view->setComparisonStatus(tr("A/B: decoding before picture..."));
+    if (m_beforeEngine->source() != m_beforeSource || m_beforeEngine->spec() != m_beforeSpec) {
+        const VideoParams vp = m_beforeSpec->videoParams();
+        const QString corrector = m_settings->flag(QStringLiteral("dropout_in_preview"))
+            ? stageoptions::correctorName(*m_settings) : QStringLiteral("none");
+        m_beforeEngine->setRenderer(std::make_shared<ChromaRenderer>(
+            stageoptions::chroma(*m_settings, vp, true), corrector, stageoptions::dropout(*m_settings)));
+        m_beforeEngine->setRenderSettings(m_engine->renderSettings());
+        m_beforeEngine->setConvergeFields(m_engine->convergeFields());
+        m_beforeEngine->setInput(m_beforeSource, m_beforeSpec);
+        m_beforeRequestedFor.reset();
+    }
+    if (!VideoView::framesMatch(m_beforeRequestedFor, m_frame, rfHz) && m_beforeRequestedFor != m_frame) {
+        m_beforeRequestedFor = m_frame;
+        // Seek inside the frame so rounding of sync positions cannot choose its predecessor.
+        m_beforeEngine->seek(m_frame->begin + (m_frame->end - m_frame->begin) / 2);
+    } else if (!m_beforeEngine->seekPending() && m_beforeFrame) {
+        m_view->setComparisonStatus(tr("A/B: no matching before frame"));
+    }
+    updateComparisonControls();
+}
+
+void MainWindow::acceptComparison()
+{
+    if (!comparisonChanged() || !comparisonCandidateReady() || !m_view->hasComparisonFrame())
+        return;
+    clearBeforeCache();
+    m_beforeSource = m_engine->source();
+    m_beforeSpec = m_engine->spec();
+    m_comparisonRebase = false;
+    updateComparison();
+}
+
+void MainWindow::revertComparison()
+{
+    if (!comparisonChanged())
+        return;
+    const QJsonObject accepted = QJsonDocument::fromJson(m_beforeSpec->optionsJson()).object();
+    m_comparisonReverting = true;
+    for (const QString &key : SettingsPanel::profileMakerKeys()) {
+        if (accepted.contains(key))
+            m_settings->setValue(key, accepted.value(key));
+        else
+            m_settings->reset(key);
+    }
+    m_comparisonReverting = false;
+    m_respecTimer.stop();
+    rebuildSpec();
+    updateComparison();
+}
+
 void MainWindow::updateTimeLabel()
 {
     const QString goTo = tr("Click to go to a time or frame (%1)").arg(QKeySequence(Qt::CTRL | Qt::Key_G).toString(QKeySequence::NativeText));
@@ -2249,6 +2473,16 @@ void MainWindow::updateScopes()
 
 void MainWindow::onSettingChanged(const QString &key, const QString &consumer)
 {
+    if (m_settingsPanel->profileMakerMode() && consumer == QLatin1String("decoder")) {
+        if (!m_comparisonReverting && (m_restoring || m_settings->isApplyingMany()
+            || !SettingsPanel::isProfileMakerKey(key))) {
+            resetComparison();
+        } else {
+            // Keep the accepted spec and image; the edited values only affect B.
+            m_view->setComparisonStatus(tr("A/B: applying settings..."));
+            updateComparisonControls();
+        }
+    }
     // The preview's luma-only, 16:9 and black level also set the export's
     // (the default there; it can still be changed in the Export window).
     // Not when a project, the last session or a preset restores values: they
@@ -2267,8 +2501,11 @@ void MainWindow::onSettingChanged(const QString &key, const QString &consumer)
     if (consumer == QLatin1String("decoder"))
         m_respecTimer.start(); // debounce: a spec rebuild re-seeks (~0.2-0.5 s)
     else if (consumer == QLatin1String("chroma") || consumer == QLatin1String("dropout")
-             || key == QLatin1String("preview_luma_only") || key == QLatin1String("preview_chroma_2d"))
+             || key == QLatin1String("preview_luma_only") || key == QLatin1String("preview_chroma_2d")) {
+        clearBeforeCache();
         updateRenderer(); // only the chroma stage re-runs on cached fields
+        updateComparison();
+    }
     else if (key == QLatin1String("playback_buffer_seconds"))
         m_playback->setBufferSeconds(m_settings->value(key).toDouble());
     else if (key == QLatin1String("preview_threads"))
@@ -2351,6 +2588,7 @@ void MainWindow::applySpec(const td::SpecPtr &spec, const QByteArray &options)
     const QString status = applied.isEmpty() ? tr("Decoder settings applied") : tr("Applied: %1").arg(applied.join(QStringLiteral(", ")));
     showStatus(status, 5000, QString::fromUtf8(options));
     m_open.optionsJson = options;
+    updateComparison();
 }
 
 void MainWindow::applyPreviewThreads()

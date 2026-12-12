@@ -61,11 +61,35 @@ bool shownInPanel(const SettingDef &d)
 }
 } // namespace
 
+QStringList SettingsPanel::profileMakerKeys()
+{
+    return {QStringLiteral("luma_fir_eq"), QStringLiteral("legacy_chroma_agc"),
+            QStringLiteral("video_custom_luma_filters")};
+}
+
+bool SettingsPanel::isProfileMakerKey(const QString &key)
+{
+    return profileMakerKeys().contains(key);
+}
+
 SettingsPanel::SettingsPanel(SettingsModel *model, QWidget *parent) : QWidget(parent), m_model(model)
 {
     auto *outer = new QVBoxLayout(this);
     outer->setContentsMargins(0, 0, 0, 0);
     outer->setSpacing(0);
+
+    m_mode = new QComboBox;
+    m_mode->setObjectName(QStringLiteral("profileMakerMode"));
+    m_mode->addItem(tr("Profile Maker"), true);
+    m_mode->addItem(tr("All Settings"), false);
+    m_mode->setCurrentIndex(1);
+    auto *modeRow = new QHBoxLayout;
+    modeRow->setContentsMargins(6, 6, 6, 0);
+    modeRow->addWidget(m_mode, 1);
+    outer->addLayout(modeRow);
+    connect(m_mode, &QComboBox::currentIndexChanged, this, [this](int) {
+        setProfileMakerMode(m_mode->currentData().toBool());
+    });
 
     // --- Filter row (pinned) ---
     m_filter = new QLineEdit;
@@ -183,6 +207,33 @@ void SettingsPanel::addFilterAction(QAction *action)
     if (action->icon().isNull())
         b->setToolButtonStyle(Qt::ToolButtonTextOnly);
     m_filterRow->addWidget(b);
+    m_allModeActions << b;
+    b->setVisible(!m_profileMakerMode);
+}
+
+void SettingsPanel::setProfileMakerActions(QWidget *actions)
+{
+    m_profileActions = actions;
+    static_cast<QVBoxLayout *>(layout())->insertWidget(1, actions);
+    actions->setVisible(m_profileMakerMode);
+}
+
+void SettingsPanel::setProfileMakerMode(bool enabled)
+{
+    if (m_profileMakerMode == enabled)
+        return;
+    m_profileMakerMode = enabled;
+    m_mode->setCurrentIndex(enabled ? 0 : 1);
+    m_filter->clear();
+    m_changedOnly->setChecked(false);
+    for (QWidget *w : m_allModeActions)
+        w->setVisible(!enabled);
+    m_copy->setVisible(!enabled);
+    m_changedOnly->setVisible(!enabled);
+    if (m_profileActions)
+        m_profileActions->setVisible(enabled);
+    applyFilter(m_filter->text());
+    emit profileMakerModeChanged(enabled);
 }
 
 void SettingsPanel::rebuild()
@@ -529,6 +580,8 @@ void SettingsPanel::applyFilter(const QString &text)
     // Match label, key and group title first; the help text only when nothing else matches.
     auto matches = [&](const QString &key, const Row &row, bool useHelp) {
         const SettingDef *d = m_model->def(key);
+        if (m_profileMakerMode && !isProfileMakerKey(key))
+            return false;
         if (m_changedOnly->isChecked() && m_model->isDefault(key))
             return false;
         if (text.isEmpty())
@@ -554,7 +607,7 @@ void SettingsPanel::applyFilter(const QString &text)
         }
     }
     for (auto it = m_groups.begin(); it != m_groups.end(); ++it) {
-        if (!narrowed) {
+        if (!narrowed && !m_profileMakerMode) {
             // Back to the user's expanded/collapsed state.
             it->box->setVisible(true);
             it->body->setVisible(it->header->isChecked());
@@ -747,6 +800,7 @@ void SettingsPanel::refreshReset(const QString &key)
 
 void SettingsPanel::revealGroup(const QString &group)
 {
+    setProfileMakerMode(false);
     m_filter->clear();
     m_changedOnly->setChecked(false);
     auto it = m_groups.find(group);

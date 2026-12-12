@@ -12,6 +12,7 @@
 #include <QWheelEvent>
 
 #include <cmath>
+#include <algorithm>
 
 namespace {
 // Default active frame lines as tbc-chroma-decoder uses them.
@@ -203,6 +204,7 @@ void VideoView::setFrame(const FramePtr &frame, const QImage &image, const Video
 {
     m_frame = frame;
     m_image = image;
+    m_beforeImage = QImage();
     m_params = params;
     m_layoutDirty = true;
     updateEmptyPanel();
@@ -213,8 +215,51 @@ void VideoView::clearFrame()
 {
     m_frame.reset();
     m_image = QImage();
+    m_beforeImage = QImage();
     m_layoutDirty = true;
     updateEmptyPanel();
+    update();
+}
+
+bool VideoView::framesMatch(const FramePtr &a, const FramePtr &b, double rfHz)
+{
+    if (!a || !b || !a->first || !b->first || !a->second || !b->second)
+        return false;
+    // Allow at most one TV line of sync-detection jitter, never a different field.
+    const quint64 tolerance = quint64(std::max(0.0, rfHz * 0.000064));
+    auto match = [tolerance](const FieldPtr &x, const FieldPtr &y) {
+        const quint64 delta = x->fileLoc > y->fileLoc ? x->fileLoc - y->fileLoc : y->fileLoc - x->fileLoc;
+        return delta <= tolerance && x->isFirstField == y->isFirstField;
+    };
+    return match(a->first, b->first) && match(a->second, b->second);
+}
+
+void VideoView::setComparisonEnabled(bool enabled)
+{
+    m_comparisonEnabled = enabled;
+    m_beforeImage = QImage();
+    m_dragComparison = false;
+    m_comparisonStatus.clear();
+    unsetCursor();
+    update();
+}
+
+void VideoView::setComparisonFrame(const FramePtr &frame, const QImage &image, double rfHz)
+{
+    if (m_comparisonEnabled && frame && m_frame && !image.isNull() && image.size() == m_image.size()
+        && (frame == m_frame || framesMatch(m_frame, frame, rfHz))) {
+        m_beforeImage = image;
+        m_comparisonStatus.clear();
+    } else {
+        m_beforeImage = QImage();
+    }
+    update();
+}
+
+void VideoView::setComparisonStatus(const QString &status)
+{
+    m_beforeImage = QImage();
+    m_comparisonStatus = status;
     update();
 }
 
@@ -309,14 +354,19 @@ QRect VideoView::sourceRect() const
 
 QImage VideoView::layout() const
 {
-    if (!m_layoutDirty)
-        return m_layoutCache;
-    m_layoutDirty = false;
-    m_layoutCache = QImage();
-    if (m_image.isNull())
-        return m_layoutCache;
+    if (m_layoutDirty) {
+        m_layoutDirty = false;
+        m_layoutCache = layoutImage(m_image);
+    }
+    return m_layoutCache;
+}
+
+QImage VideoView::layoutImage(const QImage &image) const
+{
+    if (image.isNull())
+        return {};
     const QRect src = sourceRect();
-    QImage woven = m_image.copy(src);
+    QImage woven = image.copy(src);
     if (m_blackLevel > 0) {
         // colorlevels=rimin=N/255 (…): out = (in - N) / (255 - N) * 255.
         if (woven.format() != QImage::Format_RGB888 && woven.format() != QImage::Format_Grayscale8)
@@ -333,8 +383,7 @@ QImage VideoView::layout() const
         }
     }
     if (m_picture == Picture::Frame) {
-        m_layoutCache = woven;
-        return m_layoutCache;
+        return woven;
     }
     // Lines of the first field are the even frame lines of the full frame.
     const int parityFirst = src.top() % 2 == 0 ? 0 : 1;
@@ -349,6 +398,7 @@ QImage VideoView::layout() const
         }
         return out;
     };
+    QImage result;
     const QImage f1 = fieldImage(parityFirst);
     const QImage f2 = fieldImage(1 - parityFirst);
     switch (m_picture) {
@@ -358,22 +408,22 @@ QImage VideoView::layout() const
         QPainter p(&out);
         p.drawImage(0, 0, f1);
         p.drawImage(0, f1.height() + 4, f2);
-        m_layoutCache = out;
+        result = out;
         break;
     }
     case Picture::FirstField:
-        m_layoutCache = f1;
+        result = f1;
         break;
     case Picture::SecondField:
-        m_layoutCache = f2;
+        result = f2;
         break;
     case Picture::StretchedField:
-        m_layoutCache = f1.scaled(f1.width(), f1.height() * 2, Qt::IgnoreAspectRatio, Qt::FastTransformation);
+        result = f1.scaled(f1.width(), f1.height() * 2, Qt::IgnoreAspectRatio, Qt::FastTransformation);
         break;
     default:
-        m_layoutCache = woven;
+        result = woven;
     }
-    return m_layoutCache;
+    return result;
 }
 
 QImage VideoView::composedImage() const
@@ -430,7 +480,17 @@ void VideoView::paintEvent(QPaintEvent *)
         const QRect dev(qRound(target.left() * dpr), qRound(target.top() * dpr), std::max(1, qRound(target.width() * dpr)),
                         std::max(1, qRound(target.height() * dpr)));
         target = QRectF(dev.left() / dpr, dev.top() / dpr, dev.width() / dpr, dev.height() / dpr);
-        if (m_scaledKey == img.cacheKey() && m_scaled.size() == dev.size() && qFuzzyCompare(m_scaled.devicePixelRatio(), dpr)) {
+        if (m_comparisonEnabled && !m_beforeImage.isNull()) {
+            // Do not display a delayed scaled picture next to a different frame.
+            p.setRenderHint(QPainter::SmoothPixmapTransform, true);
+            p.drawImage(target, img);
+            const QImage a = layoutImage(m_beforeImage);
+            const double x = target.left() + target.width() * m_comparisonSplit;
+            p.save();
+            p.setClipRect(QRectF(target.left(), target.top(), x - target.left(), target.height()));
+            p.drawImage(target, a);
+            p.restore();
+        } else if (m_scaledKey == img.cacheKey() && m_scaled.size() == dev.size() && qFuzzyCompare(m_scaled.devicePixelRatio(), dpr)) {
             p.drawImage(target.topLeft(), m_scaled);
         } else {
             requestScaled(img, dev.size(), dpr);
@@ -490,6 +550,31 @@ void VideoView::paintEvent(QPaintEvent *)
                 p.drawLine(QPointF(target.left(), target.top() + (y + 0.5) * sy),
                            QPointF(target.right(), target.top() + (y + 0.5) * sy));
             }
+        }
+        // Label the actual comparison only when both images are aligned.
+        if (m_comparisonEnabled && !m_beforeImage.isNull()) {
+            const double x = target.left() + target.width() * m_comparisonSplit;
+            p.setPen(QPen(Qt::white, 1.5));
+            p.drawLine(QPointF(x, target.top()), QPointF(x, target.bottom()));
+            p.setBrush(QColor(32, 32, 32, 220));
+            p.drawEllipse(QPointF(x, target.center().y()), 10, 10);
+            p.drawText(QRectF(x - 10, target.center().y() - 10, 20, 20), Qt::AlignCenter, QStringLiteral("↔"));
+            const QRectF visible = target.intersected(QRectF(rect()));
+            const QString left = tr("A - Before"), right = tr("B - After");
+            const double lw = p.fontMetrics().horizontalAdvance(left) + 12;
+            const double rw = p.fontMetrics().horizontalAdvance(right) + 12;
+            const QRectF l(visible.left() + 6, visible.top() + 30, lw, 22);
+            const QRectF r(visible.right() - rw - 6, visible.top() + 30, rw, 22);
+            p.fillRect(l, QColor(0, 0, 0, 190));
+            p.fillRect(r, QColor(0, 0, 0, 190));
+            p.drawText(l, Qt::AlignCenter, left);
+            p.drawText(r, Qt::AlignCenter, right);
+        } else if (m_comparisonEnabled && !m_comparisonStatus.isEmpty()) {
+            const QRectF visible = target.intersected(QRectF(rect()));
+            const QRectF r(visible.left(), visible.bottom() - 26, visible.width(), 26);
+            p.fillRect(r, QColor(0, 0, 0, 190));
+            p.setPen(Qt::white);
+            p.drawText(r, Qt::AlignCenter, m_comparisonStatus);
         }
         // Low-confidence badge.
         if (m_frame && m_frame->lowConfidence()) {
@@ -623,6 +708,24 @@ void VideoView::setMarkedLine(int frameLine)
 
 void VideoView::mouseMoveEvent(QMouseEvent *event)
 {
+    if (m_dragComparison && (event->buttons() & Qt::LeftButton)) {
+        const QRectF t = targetRect(layout().size());
+        if (t.width() > 0) {
+            m_comparisonSplit = std::clamp((event->position().x() - t.left()) / t.width(), 0.0, 1.0);
+            update();
+        }
+        event->accept();
+        return;
+    }
+    if (m_comparisonEnabled && !m_beforeImage.isNull()) {
+        const QRectF t = targetRect(layout().size());
+        const double x = t.left() + t.width() * m_comparisonSplit;
+        if (t.contains(event->position()) && std::abs(event->position().x() - x) <= 12) {
+            setCursor(Qt::SizeHorCursor);
+            return;
+        }
+        unsetCursor();
+    }
     if (!m_actionRect.isNull()) {
         if (m_actionRect.contains(event->position().toPoint()))
             setCursor(Qt::PointingHandCursor);
@@ -651,12 +754,37 @@ void VideoView::mousePressEvent(QMouseEvent *event)
         emit emptyClicked();
         return;
     }
+    if (m_comparisonEnabled && !m_beforeImage.isNull() && event->button() == Qt::LeftButton) {
+        const QRectF t = targetRect(layout().size());
+        const double x = t.left() + t.width() * m_comparisonSplit;
+        if (t.contains(event->position()) && std::abs(event->position().x() - x) <= 12) {
+            m_dragComparison = true;
+            setCursor(Qt::SizeHorCursor);
+            event->accept();
+            return;
+        }
+    }
     const int line = frameLineAt(event->position());
     if (line >= 0) {
         m_hoverLine = line;
         emit frameLineClicked(line);
         update();
     }
+}
+
+void VideoView::mouseReleaseEvent(QMouseEvent *event)
+{
+    if (m_dragComparison && event->button() == Qt::LeftButton) {
+        const QRectF t = targetRect(layout().size());
+        if (t.width() > 0)
+            m_comparisonSplit = std::clamp((event->position().x() - t.left()) / t.width(), 0.0, 1.0);
+        m_dragComparison = false;
+        unsetCursor();
+        update();
+        event->accept();
+        return;
+    }
+    QWidget::mouseReleaseEvent(event);
 }
 
 void VideoView::wheelEvent(QWheelEvent *event)

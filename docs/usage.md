@@ -830,3 +830,21 @@ TDGUI_SAMPLE_DIR=/data/samples xvfb-run -a tape-decode-gui --selftest
 | Playback goes into slow motion | Raise *Buffer before playing* (Preferences), lower the decoder cost (Preview: luma-only preview, 2D chroma in preview), raise *Preview decode threads* (Preferences). |
 | Audio is early or late | Adjust *A/V offset* (Audio Tracks); check that the sidecar was recorded on the same clock. |
 | HiFi track is noise or silent | Check its RF rate and the *Standard* (PAL/NTSC) in *File > Audio tracks...*. |
+
+## Profile Maker (fork)
+
+The existing left settings dock starts in **Profile Maker** mode; the source,
+preview and timeline are unchanged. Only the FIR switch, custom luma filters
+and legacy chroma AGC are shown. Select **All Settings** for the full decoder.
+Existing hidden values are not reset. Presets can be saved using the original
+preset mechanism (including the Save Preset As button).
+
+A is the last accepted decoder specification and B is the edited one. A stays
+fixed across successive filter edits. Accept B adopts the applied B settings;
+Revert to A restores only the three fork-related settings. Opening another
+capture, applying a preset or tape profile, or returning from All Settings
+establishes a new baseline. A and B share the same rendering options.
+Drag the vertical line in the existing preview to compare. For playback, B
+plays normally; pause or step to compare at the current position. If the RF
+field positions/parities do not match, no split is shown. Screenshots and
+exports still use B. Auto FIR optimization is not integrated in this change.

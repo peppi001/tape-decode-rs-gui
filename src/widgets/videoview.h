@@ -20,6 +20,12 @@ public:
 
     void setFrame(const FramePtr &frame, const QImage &image, const VideoParams &params);
     void clearFrame();
+    void setComparisonEnabled(bool enabled);
+    void setComparisonFrame(const FramePtr &frame, const QImage &image, double rfHz);
+    void setComparisonStatus(const QString &status);
+    bool hasComparisonFrame() const { return !m_beforeImage.isNull(); }
+    double comparisonSplit() const { return m_comparisonSplit; }
+    static bool framesMatch(const FramePtr &a, const FramePtr &b, double rfHz);
     void setPicture(Picture p);
     void setRange(Range r);
     void setAspectCorrection(bool on);
@@ -66,12 +72,14 @@ protected:
     void paintEvent(QPaintEvent *event) override;
     void mouseMoveEvent(QMouseEvent *event) override;
     void mousePressEvent(QMouseEvent *event) override;
+    void mouseReleaseEvent(QMouseEvent *event) override;
     void wheelEvent(QWheelEvent *event) override;
     void resizeEvent(QResizeEvent *event) override;
 
 private:
     QRect sourceRect() const;          // part of the woven frame shown (range)
-    QImage layout() const;             // woven/split/single etc. of the shown range
+    QImage layout() const;
+    QImage layoutImage(const QImage &image) const;             // woven/split/single etc. of the shown range
     QRectF targetRect(const QSize &imageSize) const;
     int frameLineAt(const QPointF &pos) const;
     // Mapping between rows of layout() and frame lines for the picture mode:
@@ -86,6 +94,11 @@ private:
 
     FramePtr m_frame;
     QImage m_image;
+    QImage m_beforeImage;
+    QString m_comparisonStatus;
+    double m_comparisonSplit = 0.5;
+    bool m_comparisonEnabled = false;
+    bool m_dragComparison = false;
     VideoParams m_params;
     Picture m_picture = Picture::Frame;
     Range m_range = Range::Active;

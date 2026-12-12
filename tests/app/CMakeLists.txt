@@ -13,6 +13,7 @@ tdgui_add_test(test_jobqueue -o "-,txt" -o "${CMAKE_BINARY_DIR}/test_jobqueue-re
 tdgui_add_test(test_chromarenderer -o "-,txt")
 set_tests_properties(test_chromarenderer PROPERTIES TIMEOUT 180)
 tdgui_add_test(test_settingspanel)
+tdgui_add_test(test_profilecomparison)
 tdgui_add_test(test_captureguess)
 tdgui_add_test(test_hifi)
 tdgui_add_test(test_uiperf)
